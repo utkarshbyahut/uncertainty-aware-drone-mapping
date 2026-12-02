@@ -7,3 +7,31 @@ __pycache__/
 .DS_Store
 *.engine
 *.engine
+
+# ---- Flight stack: Utkarsh-Sandbox/ holds GBs of maps, logs, models ----
+# Ignore everything in it, then let back in ONLY the nov_26 code + the taught fence.
+Utkarsh-Sandbox/**
+!Utkarsh-Sandbox/
+!Utkarsh-Sandbox/drone_stack_bm/
+!Utkarsh-Sandbox/drone_stack_bm/nov_26/
+!Utkarsh-Sandbox/drone_stack_bm/nov_26/*.py
+!Utkarsh-Sandbox/drone_stack_bm/nov_26/*.sh
+!Utkarsh-Sandbox/drone_stack_bm/nov_26/*.md
+!Utkarsh-Sandbox/drone_stack_bm/nov_26/drones/
+!Utkarsh-Sandbox/drone_stack_bm/nov_26/drones/*.py
+!Utkarsh-Sandbox/drone_stack_bm/nov_26/maps/
+!Utkarsh-Sandbox/drone_stack_bm/nov_26/maps/studio_fence.json
+
+# ---- Anywhere in the repo ----
+__pycache__/
+*.pyc
+*.bak*
+*.orig
+*.rej
+*.ulg
+*.area
+*.engine
+*.onnx
+*.mcap
+flight_logs/
+perf/

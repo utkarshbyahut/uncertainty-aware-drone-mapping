@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Numbers from one flight log (the CSV fly_test.py writes).
+
+  python3 flight_report.py flight_logs/2026-11-21/F03_loiter-inner        (a flight folder)
+  python3 flight_report.py flight_logs/loiter_inner_20261120_150501.csv   (or a CSV)
+
+Reports: airborne time, max height, faults, how closely the drone followed its
+setpoints (position and heading), each HOLD (setpoint still for > 2 s: stations,
+scans, hover) with how far off it settled, and where it landed vs the pad.
+"""
+import csv
+import glob
+import json
+import math
+import os
+import sys
+
+
+def _wrap(d):
+    return (d + 180.0) % 360.0 - 180.0
+
+
+def _pct(vals, p):
+    if not vals:
+        return float("nan")
+    v = sorted(vals)
+    return v[min(len(v) - 1, int(round(p / 100.0 * (len(v) - 1))))]
+
+
+def load_rows(path):
+    rows = []
+    with open(path) as fh:
+        for r in csv.DictReader(fh):
+            try:
+                rows.append({
+                    "t": float(r["t"]), "fps": float(r["fps"] or 0),
+                    "x": float(r["x"]), "y": float(r["y"]), "z": float(r["z"]), "yaw": float(r["yaw"]),
+                    "sx": float(r["sp_x"]), "sy": float(r["sp_y"]), "sz": float(r["sp_z"]),
+                    "syaw": float(r["sp_yaw"]),
+                    "clamped": int(float(r.get("clamped") or 0)),
+                    "breach": (r.get("breach") or "").strip(), "fault": (r.get("fault") or "").strip(),
+                    "flying": int(float(r.get("flying") or 0)),
+                })
+            except (KeyError, ValueError):
+                continue
+    return rows
+
+
+def _pad():
+    try:
+        import studio_config as cfg
+        with open(cfg.FENCE_FILE) as fh:
+            p = json.load(fh)["pad"]
+        return float(p["x"]), float(p["y"]), float(p.get("z", 0.0))
+    except Exception:
+        return 0.0, 0.0, 0.0
+
+
+def summarize(path):
+    rows = load_rows(path)
+    if not rows:
+        return {"error": "no rows"}
+    px, py, pz = _pad()
+    fly = [r for r in rows if r["flying"]]
+    s = {"csv": path, "rows": len(rows)}
+    s["airborne_s"] = round(fly[-1]["t"] - fly[0]["t"], 1) if fly else 0.0
+    s["max_alt_m"] = round(max(pz - r["z"] for r in rows), 2)
+    s["min_fps"] = int(min(r["fps"] for r in rows[30:] or rows))
+    faults = []
+    for r in rows:
+        if r["fault"] and (not faults or faults[-1] != r["fault"]):
+            faults.append(r["fault"])
+    s["faults"] = faults
+    s["breach_rows"] = sum(1 for r in rows if r["breach"])
+    s["clamped_rows"] = sum(r["clamped"] for r in rows)
+    if fly:
+        perr = [math.dist((r["x"], r["y"], r["z"]), (r["sx"], r["sy"], r["sz"])) for r in fly]
+        yerr = [abs(_wrap(r["syaw"] - r["yaw"])) for r in fly]
+        s["track_err_m"] = {"mean": round(sum(perr) / len(perr), 3), "p95": round(_pct(perr, 95), 3),
+                            "max": round(max(perr), 3)}
+        s["yaw_err_deg"] = {"mean": round(sum(yerr) / len(yerr), 1), "p95": round(_pct(yerr, 95), 1),
+                            "max": round(max(yerr), 1)}
+        # holds: setpoint (position) unchanged for > 2 s
+        holds, start = [], 0
+        for i in range(1, len(fly) + 1):
+            moved = i == len(fly) or math.dist((fly[i]["sx"], fly[i]["sy"], fly[i]["sz"]),
+                                               (fly[start]["sx"], fly[start]["sy"], fly[start]["sz"])) > 0.02
+            if moved:
+                seg = fly[start:i]
+                if seg and seg[-1]["t"] - seg[0]["t"] > 2.0:
+                    last = seg[-1]
+                    holds.append({
+                        "at": [round(last["sx"], 2), round(last["sy"], 2), round(pz - last["sz"], 2)],
+                        "secs": round(seg[-1]["t"] - seg[0]["t"], 1),
+                        "settled_err_m": round(math.dist((last["x"], last["y"], last["z"]),
+                                                         (last["sx"], last["sy"], last["sz"])), 3),
+                        "horiz_err_m": round(math.hypot(last["x"] - last["sx"], last["y"] - last["sy"]), 3),
+                    })
+                start = i
+        s["holds"] = holds
+    last = rows[-1]
+    s["landing_offset_m"] = round(math.hypot(last["x"] - px, last["y"] - py), 3)
+    return s
+
+
+def print_report(s):
+    if "error" in s:
+        print("  ", s["error"])
+        return
+    print(f"  airborne {s['airborne_s']} s, max height {s['max_alt_m']} m, min fps {s['min_fps']}")
+    print(f"  faults: {', '.join(s['faults']) if s['faults'] else 'none'}   "
+          f"breach rows: {s['breach_rows']}   clamped setpoints: {s['clamped_rows']}")
+    if "track_err_m" in s:
+        t, y = s["track_err_m"], s["yaw_err_deg"]
+        print(f"  position vs setpoint: mean {t['mean']:.2f} m, 95% {t['p95']:.2f} m, max {t['max']:.2f} m")
+        print(f"  heading  vs setpoint: mean {y['mean']:.1f} deg, 95% {y['p95']:.1f} deg, max {y['max']:.1f} deg")
+        for h in s.get("holds", []):
+            print(f"    hold at ({h['at'][0]:+.2f},{h['at'][1]:+.2f}) h {h['at'][2]:.2f} m for {h['secs']:5.1f} s"
+                  f" -> settled {h['horiz_err_m']:.2f} m off sideways ({h['settled_err_m']:.2f} m 3D)")
+    print(f"  landed {s['landing_offset_m']:.2f} m from the pad")
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    for arg in sys.argv[1:]:
+        path = arg
+        if os.path.isdir(arg):
+            found = sorted(glob.glob(os.path.join(arg, "*.csv")))
+            if not found:
+                print(f"{arg}: no CSV")
+                continue
+            path = found[0]
+        print(f"\n{path}")
+        print_report(summarize(path))
+
+
+if __name__ == "__main__":
+    main()
