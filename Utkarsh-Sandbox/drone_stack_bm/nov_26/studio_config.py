@@ -105,3 +105,21 @@ GUARD_DRONE_MARGIN_M = 0.25    # the DRONE (measured) is braked so its predicted
 GUARD_DRONE_LAG_S = 0.45       # drone reaction lag budgeted in that prediction
 GUARD_PULL_M = 0.05            # the guard moves the setpoint at most this much per tick (no steps)
 FOLLOW_SIDESTEP_M = 3.0        # blocked by pole / net with the attacker close: slide up to this far along it (0 = off)
+
+# ---------------- Per-drone settings ----------------
+# Same code on every drone; what differs lives in drones/<hostname>.py (both files in git).
+# Any UPPER_CASE name there overrides the value above. Missing file = shared defaults only.
+CAM_LEVER_ARM_M = (0.0, 0.0, 0.0)   # ZED left lens rel. to the FC, body FRD m (fwd, right, down) = EKF2_EV_POS_*
+PAD = "pad"                         # which taught pad this drone takes off from ("pad" = pad_a, the map origin)
+
+import socket as _socket
+import importlib.util as _ilu
+DRONE_NAME = _socket.gethostname()
+DRONE_FILE = os.path.join(HERE, "drones", DRONE_NAME + ".py")
+if os.path.exists(DRONE_FILE):
+    _spec = _ilu.spec_from_file_location("drone_local", DRONE_FILE)
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    globals().update({_k: _v for _k, _v in vars(_mod).items() if _k.isupper()})
+else:
+    DRONE_FILE = None

@@ -566,13 +566,22 @@ class StudioDrone:
                 self.clamped_count += 1
                 vel = (0.0, 0.0, 0.0)     # never feed-forward toward a clamped edge
             acc = (0.0, 0.0, 0.0) if clamped else self.planner.acc
+            # Camera-frame setpoint -> body-origin setpoint. The map, fence, planner and log
+            # are all in ZED (left lens) coordinates, but PX4 holds its BODY origin on the
+            # setpoint (EKF2_EV_POS_* tells it where the lens is). Without this the lens
+            # sits CAM_LEVER_ARM_M (rotated by heading) past every target (F11: ~0.15 m).
+            lx, ly, lz = getattr(cfg, "CAM_LEVER_ARM_M", (0.0, 0.0, 0.0))
+            _yr = math.radians(sp_yaw)
+            bx = cx - (lx * math.cos(_yr) - ly * math.sin(_yr))
+            by = cy - (lx * math.sin(_yr) + ly * math.cos(_yr))
+            bz = cz - lz
             po = perf.now()
             if self.use_px4 and self.commanding:
                 sent = False
                 if acc_api is not False and AccelerationNed is not None and VelocityNedYaw is not None:
                     try:
                         self.offboard.set_position_velocity_acceleration_ned(
-                            PositionNedYaw(cx, cy, cz, sp_yaw), VelocityNedYaw(vel[0], vel[1], vel[2], sp_yaw),
+                            PositionNedYaw(bx, by, bz, sp_yaw), VelocityNedYaw(vel[0], vel[1], vel[2], sp_yaw),
                             AccelerationNed(acc[0], acc[1], acc[2]))
                         acc_api, sent = True, True
                     except Exception as e:
@@ -582,9 +591,9 @@ class StudioDrone:
                 if not sent:
                     if VelocityNedYaw is not None:
                         self.offboard.set_position_velocity_ned(
-                            PositionNedYaw(cx, cy, cz, sp_yaw), VelocityNedYaw(vel[0], vel[1], vel[2], sp_yaw))
+                            PositionNedYaw(bx, by, bz, sp_yaw), VelocityNedYaw(vel[0], vel[1], vel[2], sp_yaw))
                     else:
-                        self.offboard.set_position_ned(PositionNedYaw(cx, cy, cz, sp_yaw))
+                        self.offboard.set_position_ned(PositionNedYaw(bx, by, bz, sp_yaw))
             if self.use_px4 and self.commanding:
                 perf.mark("offboard_send", po)
             pc = perf.now()
