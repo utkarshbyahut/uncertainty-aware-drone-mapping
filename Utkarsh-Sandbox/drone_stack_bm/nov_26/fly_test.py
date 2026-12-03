@@ -11,6 +11,8 @@
   5) python3 -u fly_test.py loiter --tour station  pad -> nearest inner station -> look-around -> home
   6) python3 -u fly_test.py loiter --tour inner    the 4 inner stations, quarter arcs round the pole
   7) python3 -u fly_test.py loiter --tour all      inner ring, then the 4 outer corners
+     python3 -u fly_test.py loiter --tour half     own half only (HALF in drones/<hostname>.py):
+                                                    own 2 inner + 2 outer stations, never past the pole line
 
 Options: --alt 1.0   --hold 15   --rounds 1   --no-px4 (ground modes only)
 Ctrl-C once = land, twice = kill motors. Any watchdog fault or failed gate = hold, then land.
@@ -104,7 +106,7 @@ SOFT_LAND_TARGET = getattr(cfg, "SOFT_LAND_TARGET_M", -0.10)       # aim a littl
 
 def _soft_land(self):
     print("\nLanding: smooth descent, crawl the last %.0f cm, settle, then PX4 land." % (SOFT_LAND_SLOW_ALT * 100))
-    pad_z = self.fence.pad["z"]
+    pad_z = self.ground_z()          # the drone's own ground reading at arming, not the taught pad z
     x, y, _ = self.planner.pos
     old_vz = self.planner.vzmax
     try:
@@ -119,12 +121,12 @@ def _soft_land(self):
         while time.time() < t_end:
             self._tick("touchdown")
             if self.pose:
-                alt = self.fence.altitude(self.pose[2])
+                alt = self.alt_of(self.pose[2])
                 hist.append((time.time(), alt))
                 hist = [h for h in hist if h[0] > time.time() - 1.0]
                 # On the ground = told to go lower but the height has stopped changing.
                 # (The height READING drifts 10-16 cm over a loop, so no fixed threshold.)
-                sp_alt = self.fence.altitude(self.planner.pos[2])
+                sp_alt = self.alt_of(self.planner.pos[2])
                 if (len(hist) > 5 and max(h[1] for h in hist) - min(h[1] for h in hist) < 0.01
                         and alt - sp_alt > 0.05 and alt < SOFT_LAND_SLOW_ALT):
                     print(f"\n  on the ground (descent stopped at reading {alt:+.2f} m), handing over to PX4 land")
@@ -361,7 +363,7 @@ def ground_tour(args):
 # ------------------------------------------------------------ flights
 
 def scan_plan(d, alt):
-    z = d.fence.pad["z"] - alt
+    z = d.ground_z() - alt
     home = (d.fence.pad["x"], d.fence.pad["y"], z)
     b = bearing_to(d.fence.pole, home[:2])
     return [Turn(home, d.fence.pad["yaw"], b, cfg.SCAN_TURN_DPS),
@@ -835,6 +837,8 @@ def fly(args):
             loiter.describe(d.fence)
             t = sum(s[1].duration for s in steps)
             print(f"Plan: tour '{args.tour}', {len(stations)} station visits, ~{t / 60:.1f} min + gates")
+        if args.cmd == "follow" and d.half:
+            raise RuntimeError(f"follow patrols the ring round the pole - not allowed with HALF {d.half.side}")
         ts = None
         if args.cmd in ("point", "follow"):
             if not args.model or not os.path.exists(os.path.expanduser(args.model)):
@@ -877,6 +881,9 @@ def fly(args):
                     d.planner.play(item)
                     d.wait_done(item.duration * 1.5 + 10, "scan")
         elif args.cmd == "loiter":
+            # re-plan at the height reference measured at arming (same legs, z from home)
+            steps, _st, _env = loiter.plan(d.fence, args.tour, args.rounds, args.alt,
+                                           reverse=getattr(args, "reverse", False), ground_z=d.ground_z())
             loiter.fly_plan(d, steps)
         elif args.cmd == "point":
             point_at_targets(d, ts, timed)
@@ -929,7 +936,7 @@ def main():
     ap.add_argument("--model", default=getattr(cfg, "TARGET_MODEL", None),
                     help="point: detector model (.engine/.pt). Default: TARGET_MODEL in studio_config.py")
     ap.add_argument("--det-rate", type=float, default=8.0, help="point: detections per second")
-    ap.add_argument("--tour", choices=["station", "inner", "outer", "all"], default="station")
+    ap.add_argument("--tour", choices=["station", "inner", "outer", "all", "half"], default="station")
     ap.add_argument("--alt", type=float, default=cfg.TAKEOFF_ALT_M)
     ap.add_argument("--hold", type=float, default=15.0)
     ap.add_argument("--rounds", type=int, default=1)

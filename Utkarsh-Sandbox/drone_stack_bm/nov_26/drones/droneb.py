@@ -4,3 +4,4 @@
 CAM_LEVER_ARM_M = (0.12, -0.06, 0.05)
 PAD = "pad_b"
 NET_MARGIN_M = 1.3   # pad B sits ~1.8 m from the north net; guard adds 0.35 -> 1.75 m
+HALF = "B"

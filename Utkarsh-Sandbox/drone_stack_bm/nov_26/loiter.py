@@ -30,6 +30,7 @@ import sys
 
 import studio_config as cfg
 from fence import Fence, closest_on_boundary, contains, offset_inward, wrap_deg
+from halves import Half
 
 
 # ---------------------------------------------------------------- envelope
@@ -234,21 +235,48 @@ def scan_at(pos, pole):
 
 # ---------------------------------------------------------------- missions
 
-def plan(fence, tour, rounds, alt, reverse=False):
-    """Returns (steps, stations_used). steps = list of ("leg"|"scan"|"turn", payload, label).
-    Starts and ends at the hover point above the pad, facing the pole."""
+LEAD_CLEAR_M = 0.10     # lead-in ends this far inside the envelope
+
+
+def entry_point(env, home, step=0.05):
+    """Pad hover point outside the envelope (pad B: 1.8 m from the net, envelope needs 2.5 m):
+    the first point on the straight line toward the pole that is LEAD_CLEAR_M inside it."""
+    px, py = env.pole
+    d = math.dist(home, env.pole)
+    ux, uy = (px - home[0]) / d, (py - home[1]) / d
+    s = 0.0
+    while s < d - env.pole_r:
+        p = (home[0] + ux * s, home[1] + uy * s)
+        if env.inside(*p) and env.clearance(*p) >= LEAD_CLEAR_M:
+            return p
+        s += step
+    return None
+
+
+def plan(fence, tour, rounds, alt, reverse=False, ground_z=None):
+    """Returns (steps, stations_used, env). steps = list of ("leg"|"scan"|"turn", payload, label).
+    Starts and ends at the hover point above the pad, facing the pole.
+    ground_z: height reference (the drone's own ground reading at arming); default the taught pad z.
+    If the pad hover point is outside the envelope, a straight lead-in / lead-out leg toward the pole
+    joins it (checked against the soft fence instead of the envelope).
+    If this drone has a HALF (drones/<hostname>.py), every leg must stay in it: use tour 'half'."""
     env = Envelope(fence)
+    half = Half.from_config(fence)
     if alt > env.alt_max + 1e-9:
         raise ValueError(f"alt {alt} m is above the loiter ceiling {env.alt_max:.2f} m")
     inner, outer = make_stations(env)
     for p in inner + outer:
         if not env.inside(*p):
             raise ValueError(f"station ({p[0]:+.2f},{p[1]:+.2f}) is outside the envelope")
-    z = fence.pad["z"] - alt
+    z = (fence.pad["z"] if ground_z is None else ground_z) - alt
     pole = env.pole
-    home = (fence.pad["x"], fence.pad["y"])
-    if not env.inside(*home):
-        raise ValueError("the pad hover point is outside the envelope")
+    pad_pt = (fence.pad["x"], fence.pad["y"])
+    lead = None
+    if not env.inside(*pad_pt):
+        lead = entry_point(env, pad_pt)
+        if lead is None:
+            raise ValueError("the pad hover point is outside the envelope and no lead-in was found")
+    home = lead or pad_pt       # where the tour itself starts and ends
     a_home = math.atan2(home[1] - pole[1], home[0] - pole[0])
     k0 = min(range(4), key=lambda k: abs(wrap_deg(math.degrees(
         math.atan2(inner[k][1] - pole[1], inner[k][0] - pole[0]) - a_home))))
@@ -259,14 +287,17 @@ def plan(fence, tour, rounds, alt, reverse=False):
     arc_dir = -1 if reverse else +1
 
     steps, used = [], []
-    pos = home
-    steps.append(("turn", Turn((*home, z), fence.pad["yaw"], bearing_to(pole, home), cfg.SCAN_TURN_DPS),
+    pos = pad_pt
+    steps.append(("turn", Turn((*pad_pt, z), fence.pad["yaw"], bearing_to(pole, pad_pt), cfg.SCAN_TURN_DPS),
                   "face pole"))
 
     def go(path, label):
         nonlocal pos
         steps.append(("leg", Leg(path, z, pole), label))
         pos = path[-1]
+
+    if lead:
+        go(line(pad_pt, home), "lead-in")
 
     def visit(p, label):
         for i, tr in enumerate(scan_at((*p, z), pole)):
@@ -293,6 +324,27 @@ def plan(fence, tour, rounds, alt, reverse=False):
                     visit(outer[kk], f"outer {(j + 1) % 4 + 1}")
                 go(line(pos, inner[k]), f"r{rnd + 1} back in")
         go(polar_arc(pos, home, pole), "home")
+    elif tour == "half":
+        if half is None:
+            raise ValueError("tour 'half' needs HALF = 'A' or 'B' in drones/<hostname>.py")
+        own = [k for k in range(4) if half.depth(*inner[k]) >= half.soft and half.depth(*outer[k]) >= half.soft]
+        if len(own) != 2:
+            raise ValueError(f"expected 2 station diagonals in half {half.side}, found {len(own)}")
+        ang = lambda p: math.atan2(p[1] - pole[1], p[0] - pole[0])
+        k1 = min(own, key=lambda k: abs(math.remainder(ang(inner[k]) - a_home, 2 * math.pi)))
+        k2 = own[1] if own[0] == k1 else own[0]
+        if reverse:
+            k1, k2 = k2, k1
+        for rnd in range(rounds):
+            go(polar_arc(pos, inner[k1], pole), f"r{rnd + 1} to inner 1")
+            visit(inner[k1], "inner 1")
+            go(line(pos, outer[k1]), f"r{rnd + 1} out to outer 1")
+            visit(outer[k1], "outer 1")
+            go(line(pos, outer[k2]), f"r{rnd + 1} to outer 2")
+            visit(outer[k2], "outer 2")
+            go(line(pos, inner[k2]), f"r{rnd + 1} in to inner 2")
+            visit(inner[k2], "inner 2")
+        go(polar_arc(pos, home, pole), "home")
     elif tour == "outer":
         k = order[0]
         go(polar_arc(pos, inner[k], pole), "to inner 1")
@@ -306,13 +358,22 @@ def plan(fence, tour, rounds, alt, reverse=False):
         go(polar_arc(pos, home, pole), "home")
     else:
         raise ValueError(f"unknown tour {tour}")
+    if lead:
+        go(line(home, pad_pt), "lead-out")
 
-    # every point of every leg must be inside the envelope
+    # every point of every leg must be inside the envelope (lead-in / lead-out: inside the soft
+    # fence), and inside this drone's half
     for kind, tr, label in steps:
         if kind == "leg":
             for p in tr.pts:
-                if not env.inside(*p, eps=1e-3):
+                if label in ("lead-in", "lead-out"):
+                    if not contains(fence.soft, p, 1e-3):
+                        raise ValueError(f"leg '{label}' leaves the soft fence at ({p[0]:+.2f},{p[1]:+.2f})")
+                elif not env.inside(*p, eps=1e-3):
                     raise ValueError(f"leg '{label}' leaves the envelope at ({p[0]:+.2f},{p[1]:+.2f})")
+                if half and half.depth(*p) < half.soft - 1e-3:
+                    raise ValueError(f"leg '{label}' leaves half {half.side} at ({p[0]:+.2f},{p[1]:+.2f}) "
+                                     f"- use --tour half")
     return steps, used, env
 
 
@@ -322,6 +383,9 @@ def describe(fence):
     print(f"Loiter envelope: {cfg.PATH_BUFFER_M} m from every breach line -> "
           f">= {cfg.NET_HARD_MARGIN_M + cfg.PATH_BUFFER_M:.2f} m inside the taught line, "
           f">= {env.pole_r:.2f} m from the pole center, ceiling {env.alt_max:.2f} m")
+    half = Half.from_config(fence)
+    if half:
+        print(half.describe())
     for name, pts in (("inner", inner), ("outer", outer)):
         print(f"  {name} stations: " + ", ".join(f"({x:+.2f},{y:+.2f})" for x, y in pts))
 
@@ -378,8 +442,19 @@ def selftest():
     alt = min(cfg.TAKEOFF_ALT_M, Envelope(fence).alt_max)
     ok = True
     dt = 1 / 30
-    for tour in ("station", "inner", "outer", "all"):
-        steps, used, env = plan(fence, tour, 1, alt)
+    half = Half.from_config(fence)
+    for tour in ("station", "inner", "outer", "all", "half"):
+        try:
+            steps, used, env = plan(fence, tour, 1, alt)
+        except ValueError as e:
+            if tour == "half" and half:      # the one tour that must work on a drone with a half
+                print(f"tour {tour:<8}: FAIL ({e})")
+                ok = False
+                continue
+            if half or tour == "half":       # whole-room tours cross the line; 'half' needs HALF set
+                print(f"tour {tour:<8}: not available here ({e})")
+                continue
+            raise
         t_total, max_v, max_a, max_yr, min_clear = 0.0, 0.0, 0.0, 0.0, 99.0
         prev = None
         cont = 0.0
@@ -395,7 +470,7 @@ def selftest():
                 max_v = max(max_v, math.hypot(*smp[1][:2]))
                 max_a = max(max_a, math.hypot(*smp[2][:2]))
                 max_yr = max(max_yr, abs(wrap_deg(smp[3] - last[3])) / h)
-                if kind == "leg":
+                if kind == "leg" and label not in ("lead-in", "lead-out"):   # lead legs: checked vs the soft fence in plan()
                     min_clear = min(min_clear, env.clearance(*smp[0][:2]))
                 last = smp
             prev = last

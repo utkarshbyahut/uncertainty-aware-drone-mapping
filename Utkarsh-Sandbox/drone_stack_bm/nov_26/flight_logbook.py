@@ -27,7 +27,7 @@ INDEX_COLS = ["date", "flight", "kind", "folder", "start", "operator", "pilot", 
               "outcome", "faults", "airborne_s", "max_alt_m", "track_err_p95_m", "yaw_err_p95_deg",
               "landing_offset_m", "note"]
 CODE_FILES = ["fly_test.py", "studio_flight.py", "zed_utils.py", "loiter.py", "fence.py",
-              "pole_detect.py", "studio_config.py"]
+              "pole_detect.py", "studio_config.py", "halves.py", "target_tracker.py", "flight_report.py"]
 
 
 class _Tee:
@@ -121,14 +121,22 @@ class Logbook:
             pass
         self.meta.update(ans)
         self.meta["code"] = {f: _sha(f) for f in CODE_FILES if os.path.exists(f)}
+        df = getattr(cfg, "DRONE_FILE", None)     # drones/<hostname>.py (lever arm, pad, half, margins)
+        if df:
+            self.meta["code"]["drones/" + os.path.basename(df)] = _sha(df)
+        self.meta["drone"] = getattr(cfg, "DRONE_NAME", None)
         self.meta["fence_sha"] = _sha(cfg.FENCE_FILE)
         try:
             st = os.stat(cfg.AREA_FILE)
             self.meta["map"] = {"size": st.st_size, "mtime": int(st.st_mtime), "head_sha": _sha(cfg.AREA_FILE, 1 << 20)}
         except Exception:
             self.meta["map"] = None
+        def _plain(v):        # numbers, strings, bools and tuples/lists of them (e.g. CAM_LEVER_ARM_M)
+            if isinstance(v, (int, float, str, bool)) or v is None:
+                return True
+            return isinstance(v, (tuple, list)) and all(isinstance(x, (int, float, str, bool)) for x in v)
         self.meta["config"] = {k: getattr(cfg, k) for k in dir(cfg)
-                               if k.isupper() and isinstance(getattr(cfg, k), (int, float, str, bool))}
+                               if k.isupper() and _plain(getattr(cfg, k))}
         print()
 
     def finish(self, outcome, ask_note=True):

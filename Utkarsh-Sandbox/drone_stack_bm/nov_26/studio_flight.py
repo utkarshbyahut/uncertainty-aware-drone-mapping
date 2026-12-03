@@ -28,6 +28,7 @@ import time
 import perf
 import studio_config as cfg
 from fence import Fence, KeepOut, contains, wrap_deg
+from halves import Half
 
 
 class FlightAbort(Exception):
@@ -381,6 +382,8 @@ class StudioDrone:
         # follow/patrol/goto setpoints stay clear of the pole keep-out AND the soft net line, braking
         # from the setpoint and from the drone's measured state (Planner keep-out guard, Phase 2)
         self.planner.keepout = KeepOut.from_fence(self.fence)
+        self.half = Half.from_config(self.fence)   # None = whole room; else stay on this drone's side
+        self.home = None              # (x, y, z, yaw) where it armed: altitudes are measured from home z
         self.pose = None              # (x, y, z, yaw_deg) in studio frame
         self.fps = 0.0
         self.lost = 0
@@ -426,6 +429,8 @@ class StudioDrone:
         from zed_utils import handoff_start, open_camera
         self.sl = sl
         print(self.fence.describe())
+        if self.half:
+            print(self.half.describe())
         self.zed = open_camera()
         try:
             cam = self.zed.get_camera_information().camera_configuration.calibration_parameters.left_cam
@@ -541,7 +546,11 @@ class StudioDrone:
             # ---- watchdog ----
             if self.flying and self.lost > cfg.LOST_FRAMES:
                 self._set_fault(f"TRACKING LOST for {self.lost} frames")
-            reasons = self.fence.breach(*self.pose[:3]) if self.pose else []
+            reasons = list(self.fence.breach(*self.pose[:3])) if self.pose else []
+            if self.half and self.pose:
+                hb = self.half.breach(self.pose[0], self.pose[1])
+                if hb:
+                    reasons.append(hb)
             if self.flying and reasons:
                 if self.breach_since is None:
                     self.breach_since = now
@@ -562,6 +571,11 @@ class StudioDrone:
                 self.guard_ticks += 1                 # drone-state keep-out guard braked this tick
             perf.mark("planner_step", ps)
             cx, cy, cz, clamped = self.fence.clamp(*sp)
+            if self.half:                             # stay on this drone's side of the pole line
+                hx, hy, hc = self.half.clamp(cx, cy)
+                if hc:
+                    cx, cy, cz, _c2 = self.fence.clamp(hx, hy, cz)
+                    clamped = True
             if clamped:
                 self.clamped_count += 1
                 vel = (0.0, 0.0, 0.0)     # never feed-forward toward a clamped edge
@@ -659,11 +673,20 @@ class StudioDrone:
             print(f"\n  !!! FAULT: {reason}")
 
     # ---------------- helpers (main thread) ----------------
+    def ground_z(self):
+        """Height reference: the drone's own reading on the ground when it armed (home z).
+        Before arming, the taught pad z. (B F01: the reading on pad B jumped 11 cm at the
+        handoff, so altitudes from the taught pad z were 11 cm off.)"""
+        return self.home[2] if self.home else self.fence.pad["z"]
+
+    def alt_of(self, z):
+        return self.ground_z() - z
+
     def status_line(self):
         p = self.pose
         if not p:
             return "pose: --"
-        alt = self.fence.altitude(p[2])
+        alt = self.alt_of(p[2])
         return (f"{self.fps:4.0f}fps x={p[0]:+6.2f} y={p[1]:+6.2f} alt={alt:4.2f} yaw={p[3]:+6.1f}  "
                 f"net {self.fence.net_side(p[0], p[1])[:1].upper() or '?'} {self.fence.net_distance(p[0], p[1]):5.2f} m  pole {self.fence.pole_distance(p[0], p[1]):5.2f} m"
                 f"{'  CLAMPED x' + str(self.clamped_count) if self.clamped_count else ''}")
@@ -737,6 +760,8 @@ class StudioDrone:
                 problems.append(f"not on the pad: {msg}")
             if self.fence.breach(*self.pose[:3]):
                 problems.append("pad position is inside a breach zone")
+            if self.half and self.half.depth(self.pose[0], self.pose[1]) < self.half.soft:
+                problems.append(f"not in this drone's half ({self.half.side}) - check HALF in drones/<hostname>.py")
         if self.use_px4 and not self.telemetry.health().is_local_position_ok:
             problems.append("PX4 local position not OK")
         if problems:
@@ -757,13 +782,18 @@ class StudioDrone:
         time.sleep(1.0)
         self.flying = True
         print(f"Climbing to {alt:.2f} m (smooth, {cfg.VZ_MAX} m/s max)")
-        self.planner.go_to((x, y, self.fence.pad["z"] - alt), yaw=yaw)
+        self.planner.go_to((x, y, self.ground_z() - alt), yaw=yaw)
         self.wait_done(30, "climb")
         self.wait(2.0, "settle")
 
     def go_to(self, x, y, alt, yaw=None, timeout=60, label="move"):
-        z = self.fence.pad["z"] - alt
+        z = self.ground_z() - alt
         cx, cy, cz, clamped = self.fence.clamp(x, y, z)
+        if self.half:
+            hx, hy, hc = self.half.clamp(cx, cy)
+            if hc:
+                cx, cy, cz, _c = self.fence.clamp(hx, hy, cz)
+                clamped = True
         if clamped:
             print(f"\n  note: target ({x:+.2f},{y:+.2f}) is outside the safe zone -> "
                   f"clamped to ({cx:+.2f},{cy:+.2f})")
@@ -794,7 +824,7 @@ class StudioDrone:
         self.wait_done(lap_time * 1.5 + 30, "patrol")
 
     def return_home(self, alt=None):
-        alt = alt if alt is not None else self.fence.altitude(self.planner.pos[2])
+        alt = alt if alt is not None else self.alt_of(self.planner.pos[2])
         hx, hy, _, hyaw = self.home
         self.go_to(hx, hy, alt, yaw=hyaw, label="home")
 
@@ -823,7 +853,7 @@ class StudioDrone:
         print("\nLanding: smooth descent, then PX4 land.")
         x, y, _ = self.planner.pos
         try:
-            self.planner.go_to((x, y, self.fence.pad["z"] - cfg.LAND_ALT_M))
+            self.planner.go_to((x, y, self.ground_z() - cfg.LAND_ALT_M))
             self.wait_done(30, "descend")
         except FlightAbort:
             pass
@@ -929,6 +959,9 @@ def selftest():
     # 2) patrol: 2 laps on the pad circle, every yaw mode
     cx, cy = fence.pole
     r = math.hypot(fence.pad["x"] - cx, fence.pad["y"] - cy)
+    if Half.from_config(fence):
+        print(f"(patrol test skipped: this drone is restricted to half {cfg.HALF}; patrol circles the pole)")
+        return _selftest_goto(fence, z, ok)
     bad = check_circle_inside(fence, (cx, cy), r, z)
     print(f"pad circle r={r:.2f} m: {'inside the safe zone' if not bad else f'LEAVES the safe zone at {len(bad)} pts'}")
     rmax = max_safe_radius(fence, (cx, cy), z, cfg.POLE_KEEPOUT_M + 0.05)
@@ -950,6 +983,10 @@ def selftest():
               f"max yaw rate {myr:.0f} deg/s, ends {back:.3f} m from pad, "
               f"{'all inside fence' if inside else 'LEFT FENCE'} -> {'OK' if good else 'FAIL'}")
 
+    return _selftest_goto(fence, z, ok)
+
+
+def _selftest_goto(fence, z, ok):
     # 3) goto toward a point far outside: the clamp must hold it
     far = (fence.pad["x"] - 30, fence.pad["y"], z)
     cxf, cyf, czf, clamped = fence.clamp(*far)
