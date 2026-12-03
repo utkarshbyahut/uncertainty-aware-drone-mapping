@@ -13,6 +13,7 @@
   7) python3 -u fly_test.py loiter --tour all      inner ring, then the 4 outer corners
      python3 -u fly_test.py loiter --tour half     own half only (HALF in drones/<hostname>.py):
                                                     own 2 inner + 2 outer stations, never past the pole line
+     python3 -u fly_test.py loiter --tour half-end only the last two of those (outer 2, inner 2), then home
 
 Options: --alt 1.0   --hold 15   --rounds 1   --no-px4 (ground modes only)
 Ctrl-C once = land, twice = kill motors. Any watchdog fault or failed gate = hold, then land.
@@ -936,7 +937,7 @@ def main():
     ap.add_argument("--model", default=getattr(cfg, "TARGET_MODEL", None),
                     help="point: detector model (.engine/.pt). Default: TARGET_MODEL in studio_config.py")
     ap.add_argument("--det-rate", type=float, default=8.0, help="point: detections per second")
-    ap.add_argument("--tour", choices=["station", "inner", "outer", "all", "half"], default="station")
+    ap.add_argument("--tour", choices=["station", "inner", "outer", "all", "half", "half-end"], default="station")
     ap.add_argument("--alt", type=float, default=cfg.TAKEOFF_ALT_M)
     ap.add_argument("--hold", type=float, default=15.0)
     ap.add_argument("--rounds", type=int, default=1)

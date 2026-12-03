@@ -324,9 +324,9 @@ def plan(fence, tour, rounds, alt, reverse=False, ground_z=None):
                     visit(outer[kk], f"outer {(j + 1) % 4 + 1}")
                 go(line(pos, inner[k]), f"r{rnd + 1} back in")
         go(polar_arc(pos, home, pole), "home")
-    elif tour == "half":
+    elif tour in ("half", "half-end"):
         if half is None:
-            raise ValueError("tour 'half' needs HALF = 'A' or 'B' in drones/<hostname>.py")
+            raise ValueError(f"tour '{tour}' needs HALF = 'A' or 'B' in drones/<hostname>.py")
         own = [k for k in range(4) if half.depth(*inner[k]) >= half.soft and half.depth(*outer[k]) >= half.soft]
         if len(own) != 2:
             raise ValueError(f"expected 2 station diagonals in half {half.side}, found {len(own)}")
@@ -335,7 +335,16 @@ def plan(fence, tour, rounds, alt, reverse=False, ground_z=None):
         k2 = own[1] if own[0] == k1 else own[0]
         if reverse:
             k1, k2 = k2, k1
-        for rnd in range(rounds):
+        if tour == "half-end":     # only the LAST two stations of 'half': outer 2, then inner 2, then home
+            for rnd in range(rounds):
+                if rnd == 0:
+                    go(polar_arc(pos, inner[k2], pole), "to inner 2")
+                go(line(pos, outer[k2]), f"r{rnd + 1} out to outer 2")
+                visit(outer[k2], "outer 2")
+                go(line(pos, inner[k2]), f"r{rnd + 1} in to inner 2")
+                visit(inner[k2], "inner 2")
+            go(polar_arc(pos, home, pole), "home")
+        for rnd in range(rounds if tour == "half" else 0):
             go(polar_arc(pos, inner[k1], pole), f"r{rnd + 1} to inner 1")
             visit(inner[k1], "inner 1")
             go(line(pos, outer[k1]), f"r{rnd + 1} out to outer 1")
@@ -344,7 +353,8 @@ def plan(fence, tour, rounds, alt, reverse=False, ground_z=None):
             visit(outer[k2], "outer 2")
             go(line(pos, inner[k2]), f"r{rnd + 1} in to inner 2")
             visit(inner[k2], "inner 2")
-        go(polar_arc(pos, home, pole), "home")
+        if tour == "half":
+            go(polar_arc(pos, home, pole), "home")
     elif tour == "outer":
         k = order[0]
         go(polar_arc(pos, inner[k], pole), "to inner 1")
