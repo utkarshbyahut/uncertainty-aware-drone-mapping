@@ -199,10 +199,24 @@ class Fence:
         self.alt_max, self.alt_hard = alt_max, alt_hard
 
     @classmethod
-    def load(cls, path=cfg.FENCE_FILE, **kw):
+    def load(cls, path=cfg.FENCE_FILE, pad_name=None, **kw):
+        """pad_name (default cfg.PAD, else "pad"): which taught pad this drone uses.
+        "pad" / "pad_a" = the original pad (the map origin); others live in d["pads"]
+        (taught with teach_pad.py). Everything that uses fence.pad follows it."""
         with open(path) as fh:
             d = json.load(fh)
-        return cls(d["net_corners"], d["pole"], d["pad"], **kw)
+        name = pad_name or getattr(cfg, "PAD", "pad") or "pad"
+        if name in ("pad", "pad_a"):
+            pad = d["pad"]
+        else:
+            pads = d.get("pads", {})
+            if name not in pads:
+                raise KeyError(f"Pad '{name}' is not taught in {path} (taught: pad_a"
+                               f"{', ' + ', '.join(sorted(pads)) if pads else ''}). Run teach_pad.py {name}.")
+            pad = pads[name]
+        f = cls(d["net_corners"], d["pole"], pad, **kw)
+        f.pad_name = "pad_a" if name == "pad" else name
+        return f
 
     def altitude(self, z):
         """Height above the pad (z is down)."""
@@ -279,7 +293,8 @@ class Fence:
                  f"  net sides (m): {', '.join(f'{s:.2f}' for s in sides)}",
                  f"  soft area: {signed_area(self.soft):.0f} m^2   (net {signed_area(self.net):.0f} m^2)",
                  f"  pole at ({self.pole[0]:+.2f}, {self.pole[1]:+.2f}), keep-out {self.pole_keepout} m",
-                 f"  pad  at ({self.pad['x']:+.2f}, {self.pad['y']:+.2f}), yaw {self.pad['yaw']:+.1f}",
+                 f"  pad  at ({self.pad['x']:+.2f}, {self.pad['y']:+.2f}), yaw {self.pad['yaw']:+.1f}"
+                 f"   [{getattr(self, 'pad_name', 'pad_a')}]",
                  f"  pad -> net {self.net_distance(self.pad['x'], self.pad['y']):.2f} m, "
                  f"pad -> pole {self.pole_distance(self.pad['x'], self.pad['y']):.2f} m"]
         return "\n".join(lines)

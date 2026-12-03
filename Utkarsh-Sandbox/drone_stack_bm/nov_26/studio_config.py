@@ -85,6 +85,7 @@ POLE_HALF_WIDTH_M = 0.15  # 1 ft square pole: face is ~0.15 m from its center
 GATE_RETRY_S = 6.0        # keep re-checking this long before giving up and landing
 # After the handoff, run pure visual odometry: no place memory, so no false
 # "I have been here before" snaps on the look-alike truss.
+# WARNING: the map is warped at flying height on the pad B side - do not enable in-flight map matching without remapping (see 2026-12-03 notes)
 HANDOFF_AREA_MEMORY = False
 POLE_CHECK_MAX_DIST_M = 0.0 
 TARGET_MODEL = "/home/jetson/Utkarsh-Sandbox/drone_stack_unified/models/16_k_and_drone_studio_realsense_images_model.engine"

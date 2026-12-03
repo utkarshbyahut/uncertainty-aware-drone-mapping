@@ -47,22 +47,30 @@ def load_rows(path):
 
 
 def _pad():
+    """This drone's pad (PAD in drones/<hostname>.py: "pad" = pad A, else pads[PAD]) -> (name, x, y, z)."""
     try:
         import studio_config as cfg
+        name = getattr(cfg, "PAD", "pad") or "pad"
         with open(cfg.FENCE_FILE) as fh:
-            p = json.load(fh)["pad"]
-        return float(p["x"]), float(p["y"]), float(p.get("z", 0.0))
+            d = json.load(fh)
+        p = d["pad"] if name in ("pad", "pad_a") else d["pads"][name]
+        return name, float(p["x"]), float(p["y"]), float(p.get("z", 0.0))
     except Exception:
-        return 0.0, 0.0, 0.0
+        return "pad", 0.0, 0.0, 0.0
 
 
 def summarize(path):
     rows = load_rows(path)
     if not rows:
         return {"error": "no rows"}
-    px, py, pz = _pad()
+    pad_name, px, py, pz = _pad()
     fly = [r for r in rows if r["flying"]]
-    s = {"csv": path, "rows": len(rows)}
+    s = {"csv": path, "rows": len(rows), "pad": pad_name}
+    # takeoff spot = the last pose before the drone was flying (heights are measured from its ground
+    # reading, like the flight code does); no flying rows -> the first pose
+    i0 = next((i for i, r in enumerate(rows) if r["flying"]), 0)
+    takeoff = rows[max(0, i0 - 1)]
+    pz = takeoff["z"]
     s["airborne_s"] = round(fly[-1]["t"] - fly[0]["t"], 1) if fly else 0.0
     s["max_alt_m"] = round(max(pz - r["z"] for r in rows), 2)
     s["min_fps"] = int(min(r["fps"] for r in rows[30:] or rows))
@@ -99,7 +107,8 @@ def summarize(path):
                 start = i
         s["holds"] = holds
     last = rows[-1]
-    s["landing_offset_m"] = round(math.hypot(last["x"] - px, last["y"] - py), 3)
+    s["landing_offset_m"] = round(math.hypot(last["x"] - px, last["y"] - py), 3)            # from this drone's pad
+    s["landing_from_takeoff_m"] = round(math.hypot(last["x"] - takeoff["x"], last["y"] - takeoff["y"]), 3)
     return s
 
 
@@ -117,7 +126,8 @@ def print_report(s):
         for h in s.get("holds", []):
             print(f"    hold at ({h['at'][0]:+.2f},{h['at'][1]:+.2f}) h {h['at'][2]:.2f} m for {h['secs']:5.1f} s"
                   f" -> settled {h['horiz_err_m']:.2f} m off sideways ({h['settled_err_m']:.2f} m 3D)")
-    print(f"  landed {s['landing_offset_m']:.2f} m from the pad")
+    print(f"  landed {s.get('landing_from_takeoff_m', float('nan')):.2f} m from the takeoff spot, "
+          f"{s['landing_offset_m']:.2f} m from {s.get('pad', 'the pad')}")
 
 
 def main():
