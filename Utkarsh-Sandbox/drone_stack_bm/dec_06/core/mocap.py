@@ -19,6 +19,7 @@ Positions are divided by MOCAP_SCALE (Motive streaming "Scale"; 2 on the
 studio PC). Verify with a tape. This drone's body = MOCAP_RB_ID (drones/<host>.py).
 """
 import argparse
+import csv
 import functools
 import math
 import os
@@ -37,7 +38,7 @@ def _load_sdk(verbose=False):
     try:
         import NatNetClient as nnc_mod
     except ImportError as e:
-        raise SystemExit(
+        raise RuntimeError(
             f"NatNet SDK not found in {SDK_DIR} ({e}). Copy NatNetClient.py, "
             "MoCapData.py, DataDescriptions.py from the SDK's "
             "Samples/PythonClient there (see studio_config.NATNET_SDK_DIR).")
@@ -67,8 +68,14 @@ def quat_to_yaw_deg(qx, qy, qz, qw):
 
 
 class MocapReader:
+    LOG_COLS = ["t_rx", "frame", "t_mocap", "id", "x", "y", "z", "qx", "qy", "qz", "qw",
+                "err_mm", "valid"]
+
     def __init__(self, server=None, local=None, multicast=None, scale=None,
-                 verbose=False):
+                 verbose=False, log_path=None):
+        """log_path: also write EVERY frame of EVERY rigid body (full rate, Motive frame,
+        metres after scale) to this CSV. t_rx = time.time() on arrival (same clock as the
+        flight loop), t_mocap = Motive's own frame timestamp (s since Motive started)."""
         server = server or cfg.MOCAP_SERVER
         multicast = cfg.MOCAP_MULTICAST if multicast is None else multicast
         scale = cfg.MOCAP_SCALE if scale is None else scale
@@ -85,6 +92,14 @@ class MocapReader:
         self.errors = 0
         self.last_error = ""
         self.client = None
+        self.log_path = log_path
+        self._log_fh = self._log = None
+        self._log_flush_t = 0.0
+        if log_path:
+            os.makedirs(os.path.dirname(log_path) or ".", exist_ok=True)
+            self._log_fh = open(log_path, "w", newline="")
+            self._log = csv.writer(self._log_fh)
+            self._log.writerow(self.LOG_COLS)
 
     # ---- setup -----------------------------------------------------------
     def start(self, timeout=3.0):
@@ -125,6 +140,13 @@ class MocapReader:
     def stop(self):
         """Stop without hanging (the SDK's shutdown() joins blocked threads)."""
         c = self.client
+        if self._log_fh is not None:
+            with self._lock:
+                try:
+                    self._log_fh.close()
+                except Exception:
+                    pass
+                self._log_fh = self._log = None
         if c is None:
             return
         c.stop_threads = True
@@ -167,6 +189,15 @@ class MocapReader:
                     "t_rx": t_rx,
                 }
                 self._count[rb.id_num] = self._count.get(rb.id_num, 0) + 1
+                if self._log is not None:
+                    v = self._latest[rb.id_num]
+                    self._log.writerow([f"{t_rx:.4f}", v["frame"], f"{(v['t_mocap'] or 0.0):.4f}", rb.id_num,
+                                        f"{v['x']:.4f}", f"{v['y']:.4f}", f"{v['z']:.4f}",
+                                        f"{qx:.5f}", f"{qy:.5f}", f"{qz:.5f}", f"{qw:.5f}",
+                                        f"{v['err_mm']:.2f}", int(v["valid"])])
+            if self._log_fh is not None and t_rx - self._log_flush_t > 1.0:
+                self._log_fh.flush()
+                self._log_flush_t = t_rx
 
     def latest(self, rb_id):
         with self._lock:
@@ -185,8 +216,12 @@ class MocapReader:
 
 
 def _probe(args):
-    r = MocapReader(args.server, args.local,
-                    False if args.unicast else None, args.scale, args.verbose)
+    try:
+        r = MocapReader(args.server, args.local,
+                        False if args.unicast else None, args.scale, args.verbose)
+    except RuntimeError as e:
+        print(e)
+        return 2
     me = cfg.MOCAP_RB_ID
     print(f"{cfg.DRONE_NAME}: local {r.local} -> server {r.server}  "
           f"({'multicast' if r.multicast else 'unicast'}, scale /{r.scale:g}, "

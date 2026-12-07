@@ -59,6 +59,29 @@ def _pad():
         return "pad", 0.0, 0.0, 0.0
 
 
+def mocap_summary(path):
+    """How much of the flight has OptiTrack ground truth (None if the CSV has no mocap columns)."""
+    with open(path) as fh:
+        rd = csv.DictReader(fh)
+        if "mc_ok" not in (rd.fieldnames or []):
+            return None
+        n = ok = 0
+        ages = []
+        for r in rd:
+            n += 1
+            if r.get("mc_ok") == "1":
+                ok += 1
+                try:
+                    ages.append(float(r["mc_age_ms"]))
+                except (TypeError, ValueError):
+                    pass
+    if n == 0:
+        return None
+    return {"rows_tracked_pct": round(100.0 * ok / n, 1),
+            "age_ms_p50": round(_pct(ages, 50), 1) if ages else None,
+            "age_ms_p95": round(_pct(ages, 95), 1) if ages else None}
+
+
 def summarize(path):
     rows = load_rows(path)
     if not rows:
@@ -109,6 +132,12 @@ def summarize(path):
     last = rows[-1]
     s["landing_offset_m"] = round(math.hypot(last["x"] - px, last["y"] - py), 3)            # from this drone's pad
     s["landing_from_takeoff_m"] = round(math.hypot(last["x"] - takeoff["x"], last["y"] - takeoff["y"]), 3)
+    try:
+        m = mocap_summary(path)
+        if m is not None:
+            s["mocap"] = m
+    except Exception:
+        pass
     return s
 
 
@@ -128,6 +157,11 @@ def print_report(s):
                   f" -> settled {h['horiz_err_m']:.2f} m off sideways ({h['settled_err_m']:.2f} m 3D)")
     print(f"  landed {s.get('landing_from_takeoff_m', float('nan')):.2f} m from the takeoff spot, "
           f"{s['landing_offset_m']:.2f} m from {s.get('pad', 'the pad')}")
+    m = s.get("mocap")
+    if m:
+        age = (f", pose age median {m['age_ms_p50']:.0f} ms / 95% {m['age_ms_p95']:.0f} ms"
+               if m["age_ms_p50"] is not None else "")
+        print(f"  mocap: {m['rows_tracked_pct']:.0f}% of rows tracked{age}  (./run mocap_align --check <folder>)")
 
 
 def main():
@@ -136,7 +170,8 @@ def main():
     for arg in sys.argv[1:]:
         path = arg
         if os.path.isdir(arg):
-            found = sorted(glob.glob(os.path.join(arg, "*.csv")))
+            found = [p for p in [os.path.join(arg, "flight.csv")] if os.path.exists(p)] \
+                or sorted(glob.glob(os.path.join(arg, "*.csv")))
             if not found:
                 print(f"{arg}: no CSV")
                 continue

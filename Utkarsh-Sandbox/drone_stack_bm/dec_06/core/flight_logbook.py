@@ -159,6 +159,14 @@ class Logbook:
                 print_report(summary)
             except Exception as e:
                 print(f"  (report failed: {e})")
+        # full-rate OptiTrack log (every rigid body, 120 Hz), if this run wrote one
+        ml = [p for p in glob.glob(os.path.join(cfg.LOG_DIR, "mocap", "mocap_*.csv"))
+              if os.path.getmtime(p) >= self.t_start - 1]
+        if ml:
+            try:
+                shutil.move(max(ml, key=os.path.getmtime), os.path.join(self.folder, "mocap.csv"))
+            except Exception as e:
+                print(f"  (could not move the mocap log: {e})")
         # target-tracker log (point / chase flights), if this run wrote one
         tl = [p for p in glob.glob(os.path.join(cfg.LOG_DIR, "targets_*.log"))
               if os.path.getmtime(p) >= self.t_start - 1]

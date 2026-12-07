@@ -30,6 +30,14 @@ from core import studio_config as cfg
 from core.fence import Fence, KeepOut, contains, wrap_deg
 from core.halves import Half
 
+# Appended to every flight CSV row. t_unix = wall clock of the row (same clock as the mocap
+# arrival stamps). mc_* = OptiTrack pose of THIS drone's rigid body in the MOTIVE frame
+# (metres, Z up, yaw + = anticlockwise from above); mocap_align.py maps it to the studio map.
+# mc_age_ms = how old that pose was when the row was written (the row is written after the camera
+# grab, ~33 ms after t_unix / t, which are read before it). Blank = no mocap.
+MOCAP_COLS = ["t_unix", "mc_x", "mc_y", "mc_z", "mc_qx", "mc_qy", "mc_qz", "mc_qw", "mc_yaw",
+              "mc_err_mm", "mc_ok", "mc_age_ms", "mc_frame"]
+
 
 class FlightAbort(Exception):
     """A watchdog fault: hold + land."""
@@ -406,8 +414,10 @@ class StudioDrone:
         self._log_fh = open(self.log_path, "w", newline="")
         self._log = csv.writer(self._log_fh)
         self._log.writerow(["t", "fps", "x", "y", "z", "yaw", "sp_x", "sp_y", "sp_z", "sp_yaw",
-                            "vx", "vy", "vz", "clamped", "breach", "fault", "flying"])
+                            "vx", "vy", "vz", "clamped", "breach", "fault", "flying"] + MOCAP_COLS)
         self._t0 = time.time()
+        self.mc = None                # OptiTrack reader (ground truth only, started in connect())
+        self._mc_tag = tag
         perf.start(os.path.join(cfg.LOG_DIR, "perf", time.strftime(f"perf_{tag}_%Y%m%d_%H%M%S.csv")))
 
     # ---------------- setup ----------------
@@ -440,6 +450,7 @@ class StudioDrone:
             print(f"  (camera intrinsics unavailable: {e} - pole check disabled)")
         reader, _ = handoff_start(self.zed, cfg.AREA_FILE)
         reader.stop()   # our own loop takes over the camera from here
+        self._start_mocap()
 
         if self.use_px4:
             from mavsdk import ComponentType, Configuration, Mavsdk
@@ -472,6 +483,43 @@ class StudioDrone:
             print("\r  PX4 local position OK.              ")
         print(f"Connected. Tracking {self.fps:.0f} fps, pose x={self.pose[0]:+.2f} y={self.pose[1]:+.2f} "
               f"yaw={self.pose[3]:+.1f}. Log: {self.log_path}")
+
+    # ---------------- OptiTrack ground truth (measures only, never flies) ----------------
+    def _start_mocap(self):
+        """Start logging OptiTrack. Any failure just leaves the mocap columns empty."""
+        if not getattr(cfg, "MOCAP_ENABLE", False) or getattr(cfg, "MOCAP_RB_ID", None) is None:
+            return
+        try:
+            from core.mocap import MocapReader
+            path = os.path.join(cfg.LOG_DIR, "mocap", time.strftime(f"mocap_{self._mc_tag}_%Y%m%d_%H%M%S.csv"))
+            r = MocapReader(log_path=path)
+            if r.start(timeout=2.0):
+                self.mc = r
+                print(f"  mocap: logging rigid body {cfg.MOCAP_RB_ID} from {r.server} (ground truth only)")
+            else:
+                r.stop()
+                print("  mocap: Motive not answering - flying without ground truth (columns left empty)")
+        except BaseException as e:            # incl. SystemExit from inside the SDK: never stop a flight
+            if isinstance(e, KeyboardInterrupt):
+                raise
+            self.mc = None
+            print(f"  mocap: disabled ({type(e).__name__}: {e})")
+
+    def _mocap_cols(self, now):
+        """This drone's latest mocap pose for the CSV row (Motive frame, m / deg), blanks if none."""
+        blank = [f"{now:.4f}"] + [""] * (len(MOCAP_COLS) - 1)
+        if self.mc is None:
+            return blank
+        try:
+            v = self.mc.latest(cfg.MOCAP_RB_ID)
+            if v is None:
+                return blank
+            return [f"{now:.4f}", f"{v['x']:.4f}", f"{v['y']:.4f}", f"{v['z']:.4f}",
+                    f"{v['qx']:.5f}", f"{v['qy']:.5f}", f"{v['qz']:.5f}", f"{v['qw']:.5f}",
+                    f"{v['yaw_deg']:.2f}", f"{v['err_mm']:.2f}", int(v["valid"]),
+                    f"{(time.time() - v['t_rx']) * 1000.0:.1f}", v["frame"]]
+        except Exception:
+            return blank
 
     # ---------------- stream loop (camera rate) ----------------
     def _loop(self):
@@ -616,7 +664,7 @@ class StudioDrone:
                                 *(f"{v:.3f}" for v in p[:3]), f"{p[3]:.1f}",
                                 f"{cx:.3f}", f"{cy:.3f}", f"{cz:.3f}", f"{sp_yaw:.1f}",
                                 *(f"{v:.3f}" for v in vel), int(clamped), "|".join(reasons),
-                                self.fault or "", int(self.flying)])
+                                self.fault or "", int(self.flying)] + self._mocap_cols(now))
             perf.mark("csv_write", pc)
             perf.mark("loop_work", pw)                    # whole iteration, excluding nothing
 
@@ -900,6 +948,9 @@ class StudioDrone:
         except Exception:
             pass
         self._log_fh.close()
+        if self.mc is not None:
+            self.mc.stop()
+            self.mc = None
         print(f"\nFlight log: {self.log_path}  (setpoints clamped {self.clamped_count} times, "
               f"keep-out guard braked the drone on {self.guard_ticks} ticks = {self.guard_ticks / 30.0:.1f} s)")
         perf.close()                      # timing table + perf_*.summary.json

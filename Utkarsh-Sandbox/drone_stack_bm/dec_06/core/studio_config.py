@@ -123,6 +123,7 @@ FOLLOW_SIDESTEP_M = 3.0        # blocked by pole / net with the attacker close: 
 
 # ---------------- Motion capture (OptiTrack, ground truth ONLY) ----------------
 # Mocap MEASURES, the ZED FLIES: nothing here is ever sent to PX4.
+MOCAP_ENABLE = True                # log mocap in every flight CSV (+ full rate to flight folder/mocap.csv)
 MOCAP_SERVER = "192.168.0.229"     # Motive PC (Streaming > Local Interface)
 MOCAP_MULTICAST = True             # Motive Transmission Type; False = unicast
 MOCAP_SCALE = 2.0                  # Motive Streaming "Scale" is 2 on the studio PC; positions are divided by this
