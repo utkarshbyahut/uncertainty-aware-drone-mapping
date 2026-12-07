@@ -21,6 +21,17 @@ Utkarsh-Sandbox/**
 !Utkarsh-Sandbox/drone_stack_bm/nov_26/drones/*.py
 !Utkarsh-Sandbox/drone_stack_bm/nov_26/maps/
 !Utkarsh-Sandbox/drone_stack_bm/nov_26/maps/studio_fence.json
+# dec_06 on: code folder holds code only; data lives in drone_stack_bm/data/
+!Utkarsh-Sandbox/drone_stack_bm/dec_06/
+!Utkarsh-Sandbox/drone_stack_bm/dec_06/run
+!Utkarsh-Sandbox/drone_stack_bm/dec_06/*.sh
+!Utkarsh-Sandbox/drone_stack_bm/dec_06/*.md
+!Utkarsh-Sandbox/drone_stack_bm/dec_06/*/
+!Utkarsh-Sandbox/drone_stack_bm/dec_06/*/*.py
+!Utkarsh-Sandbox/drone_stack_bm/data/
+!Utkarsh-Sandbox/drone_stack_bm/data/maps/
+!Utkarsh-Sandbox/drone_stack_bm/data/maps/studio_fence.json
+# vendor/ (OptiTrack NatNet SDK, their EULA) stays out: not whitelisted
 
 # ---- Anywhere in the repo ----
 __pycache__/

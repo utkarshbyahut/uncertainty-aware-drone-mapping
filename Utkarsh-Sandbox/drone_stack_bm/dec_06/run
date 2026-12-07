@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Run any script in this code folder by name, from any directory:
+#   ./run reloc_check --handoff      ./run loiter --selftest      ./run mocap
+# Flights: ./fly.sh <test> (one drone), ./joint.sh <test> (both drones).
+# Finds <name>.py in core/ fly/ setup/ checks/ analysis/ and runs it as a module,
+# so imports work and your current directory (for file arguments) is kept.
+D=$(cd "$(dirname "$0")" && pwd)
+if [ -z "$1" ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+    echo "usage: ./run <script> [args]"
+    for p in fly setup checks analysis core; do
+        echo "  $p/: $(cd "$D/$p" && ls *.py | grep -v __init__ | sed 's/\.py$//' | tr '\n' ' ')"
+    done
+    exit 0
+fi
+N=${1%.py}; shift
+for p in core fly setup checks analysis; do
+    if [ -f "$D/$p/$N.py" ]; then
+        PYTHONPATH="$D${PYTHONPATH:+:$PYTHONPATH}" exec python3 -u -m "$p.$N" "$@"
+    fi
+done
+echo "run: no script named '$N' (try ./run --help)" >&2; exit 1
