@@ -61,10 +61,20 @@ def local_ip_toward(server):
         s.close()
 
 
-def quat_to_yaw_deg(qx, qy, qz, qw):
-    """Yaw about +Z (Motive streaming Up Axis = Z)."""
-    return math.degrees(math.atan2(2.0 * (qw * qz + qx * qy),
-                                   1.0 - 2.0 * (qy * qy + qz * qz)))
+def quat_to_yaw_deg(qx, qy, qz, qw, nose=None):
+    """Heading of the rigid body's nose axis about +Z (Motive streaming Up Axis = Z),
+    degrees, + anticlockwise seen from above. nose: "+x", "-x", "+y", "-y" in the body
+    frame as streamed (default cfg.MOCAP_NOSE_AXIS, else "+x")."""
+    nose = nose or getattr(cfg, "MOCAP_NOSE_AXIS", "+x")
+    if nose[-1] == "x":            # body x axis in the world (first column of R)
+        vx, vy = 1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy + qz * qw)
+    elif nose[-1] == "y":          # body y axis in the world (second column of R)
+        vx, vy = 2.0 * (qx * qy - qz * qw), 1.0 - 2.0 * (qx * qx + qz * qz)
+    else:
+        raise ValueError(f"MOCAP_NOSE_AXIS must be +x, -x, +y or -y, not {nose!r}")
+    if nose[0] == "-":
+        vx, vy = -vx, -vy
+    return math.degrees(math.atan2(vy, vx))
 
 
 class MocapReader:

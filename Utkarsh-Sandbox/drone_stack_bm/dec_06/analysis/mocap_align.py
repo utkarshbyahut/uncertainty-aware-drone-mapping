@@ -316,7 +316,8 @@ def cmd_fit(args):
     print(f"\n  frame:  Motive -> map rotation {al['theta_deg']:+.2f} deg, shift "
           f"({al['t_m'][0]:+.3f}, {al['t_m'][1]:+.3f}, {al['t_m'][2]:+.3f}) m")
     print(f"  body:   ZED pose point is {f[0] * 100:+.1f} cm forward, {f[1] * 100:+.1f} cm right of the "
-          f"rigid-body pivot; nose is {al['delta_deg']:+.1f} deg from the rigid-body x axis")
+          f"rigid-body pivot; nose is {al['delta_deg']:+.1f} deg from the rigid body's "
+          f"{getattr(cfg, 'MOCAP_NOSE_AXIS', '+x')} axis (MOCAP_NOSE_AXIS; ~0 = set right)")
     if args.scale:
         print(f"  scale:  ZED map distance = {al['scale']:.4f} x true (mocap) distance "
               f"({(al['scale'] - 1) * 100:+.2f} %)")
@@ -324,6 +325,7 @@ def cmd_fit(args):
           f"stops up to {span:.1f} m apart")
     al.update({"made": time.strftime("%Y-%m-%d %H:%M:%S"), "source": os.path.abspath(path),
                "drone": cfg.DRONE_NAME, "rigid_body_id": cfg.MOCAP_RB_ID, "mocap_scale": cfg.MOCAP_SCALE,
+               "nose_axis": getattr(cfg, "MOCAP_NOSE_AXIS", "+x"),
                "runs": [os.path.abspath(f) for f in args.folders], "first_stop_only": args.first,
                "stops": len(st), "heading_span_deg": spread, "stop_span_m": span})
     if args.dry:

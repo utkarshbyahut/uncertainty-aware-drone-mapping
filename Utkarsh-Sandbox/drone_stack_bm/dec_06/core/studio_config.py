@@ -128,6 +128,12 @@ MOCAP_SERVER = "192.168.0.229"     # Motive PC (Streaming > Local Interface)
 MOCAP_MULTICAST = True             # Motive Transmission Type; False = unicast
 MOCAP_SCALE = 2.0                  # Motive Streaming "Scale" is 2 on the studio PC; positions are divided by this
 MOCAP_RB_ID = None                 # this drone's Motive rigid-body Streaming ID (set in drones/<host>.py)
+# Which rigid-body axis is the drone's NOSE, in the STREAMED (Z-up) frame: "+x", "-x", "+y" or "-y".
+# mc_yaw (flight CSV), ./run mocap and mocap_align all report the heading of this axis.
+# Lab convention (Dec 9): rigid bodies set in Motive's view as X left, Y up, Z forward (nose).
+# Motive's Y-up -> Z-up streaming maps view +Z to streamed -Y, so the nose is "-y".
+# Check: after a --fit, the reported nose angle should be ~0 deg (~180 -> use "+y"; ~+-90 -> "+x"/"-x").
+MOCAP_NOSE_AXIS = "-y"
 NATNET_SDK_DIR = os.path.join(VENDOR_DIR, "natnet")
 
 # ---------------- Per-drone settings ----------------
