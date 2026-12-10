@@ -3,6 +3,8 @@
 
   ./run mocap_align --fit F03 F04 F05 F06 F07 --first   learn Motive -> map + camera offset (saves JSON)
   ./run mocap_align --check <flight folder>              ZED error vs ground truth over the flight
+  ./run mocap_align --fit F01 F02 F03 --first --no-offset  same, with the Motive pivot moved onto the ZED lens
+  ./run mocap_align --fit ... --scale                     also fit the map's scale vs metric mocap
 
 Calibration = several SHORT ground runs, one per spot/heading, using only the moment right after the
 handoff (the ZED has just relocalized into the map - the most map-accurate pose it ever has):
@@ -111,7 +113,7 @@ def to_map(al, p, R, myaw):
     """Mocap (Motive frame) -> where the ZED pose point should be in the map, and map yaw."""
     M = M_of(al["theta_deg"])
     d = np.array(al["d_rb_m"])
-    pos = (M @ (p + R @ d).T).T + np.array(al["t_m"])
+    pos = al.get("scale", 1.0) * (M @ (p + R @ d).T).T + np.array(al["t_m"])
     yaw = wrap(al["theta_deg"] - myaw + al["delta_deg"])
     return pos, yaw
 
@@ -156,45 +158,63 @@ def stops(d, min_s=1.5, edge_s=0.3, win_s=0.5, pos_tol=0.01, yaw_tol=1.0):
 
 
 # ---------------------------------------------------------------- fit
-def _solve(theta, P, R, Z):
-    """Least squares for t (3) and d_rb (x, y) at a fixed theta. Returns (t, d, rms)."""
+def _solve(theta, P, R, Z, no_offset=False, scale=False):
+    """Least squares at a fixed theta. Returns (t, d, rms, s).
+    Model: Z = s * M (P + R d) + t.
+    no_offset: the Motive pivot sits on the ZED left lens, so d = 0.
+    scale:     also fit s (the ZED map's scale vs metric mocap); otherwise s = 1.
+    With scale, s*d is solved linearly and d recovered as (s*d)/s."""
     M = M_of(theta)
     n = len(P)
-    A = np.zeros((3 * n, 5))
+    cols = 3 + (0 if no_offset else 2) + (1 if scale else 0)
+    A = np.zeros((3 * n, cols))
     b = np.zeros(3 * n)
     for i in range(n):
         MR = M @ R[i]
+        MP = M @ P[i]
         A[3 * i:3 * i + 3, 0:3] = np.eye(3)
-        A[3 * i:3 * i + 3, 3:5] = MR[:, 0:2]
-        b[3 * i:3 * i + 3] = Z[i] - M @ P[i]
+        c = 3
+        if not no_offset:
+            A[3 * i:3 * i + 3, c:c + 2] = MR[:, 0:2]
+            c += 2
+        if scale:
+            A[3 * i:3 * i + 3, c] = MP
+            b[3 * i:3 * i + 3] = Z[i]
+        else:
+            b[3 * i:3 * i + 3] = Z[i] - MP
     x, *_ = np.linalg.lstsq(A, b, rcond=None)
     res = A @ x - b
-    return x[0:3], np.array([x[3], x[4], 0.0]), float(np.sqrt(np.mean(res ** 2)))
+    s = float(x[-1]) if scale else 1.0
+    if s <= 0.5 or s >= 1.5:                      # mirror solution (theta + 180, s < 0) or nonsense
+        return x[0:3], np.zeros(3), float("inf"), s
+    d = np.zeros(3) if no_offset else np.array([x[3] / s, x[4] / s, 0.0])
+    return x[0:3], d, float(np.sqrt(np.mean(res ** 2))), s
 
 
-def fit(st):
+def fit(st, no_offset=False, scale=False):
     P = np.array([s["mc"] for s in st])
     Z = np.array([s["zed"] for s in st])
     q = np.array([s["q"] for s in st])
     R = quat_rot(q[:, 0], q[:, 1], q[:, 2], q[:, 3])
-    best = min((_solve(th, P, R, Z)[2], th) for th in np.arange(-180.0, 180.0, 1.0))
+    best = min((_solve(th, P, R, Z, no_offset, scale)[2], th) for th in np.arange(-180.0, 180.0, 1.0))
     lo, hi = best[1] - 1.0, best[1] + 1.0
     for _ in range(60):                                       # golden-section refine
         m1, m2 = lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618
-        if _solve(m1, P, R, Z)[2] < _solve(m2, P, R, Z)[2]:
+        if _solve(m1, P, R, Z, no_offset, scale)[2] < _solve(m2, P, R, Z, no_offset, scale)[2]:
             hi = m2
         else:
             lo = m1
     theta = (lo + hi) / 2.0
-    t, d, rms = _solve(theta, P, R, Z)
+    t, d, rms, sc = _solve(theta, P, R, Z, no_offset, scale)
     mc_yaw = np.array([s["mc_yaw"] for s in st])
     zed_yaw = np.array([s["zed_yaw"] for s in st])
     delta = circ_mean_deg(wrap(zed_yaw - (theta - mc_yaw)))
     al = {"theta_deg": float(wrap(theta)), "t_m": [float(v) for v in t], "d_rb_m": [float(v) for v in d],
-          "delta_deg": float(delta)}
+          "delta_deg": float(delta), "no_offset": bool(no_offset), "scale": float(sc)}
     # camera offset in DRONE axes (forward, right, down) from the pivot, averaged over the stops
     pos, yaw = to_map(al, P, R, mc_yaw)
     piv, _ = to_map({**al, "d_rb_m": [0.0, 0.0, 0.0]}, P, R, mc_yaw)
+    # offset reported in metres of the MAP frame (pos - piv is already scaled)
     frd = []
     for i in range(len(st)):
         c, s_ = math.cos(math.radians(yaw[i])), math.sin(math.radians(yaw[i]))
@@ -276,7 +296,7 @@ def cmd_fit(args):
         print(f"  WARNING: headings only span {spread:.0f} deg - the camera offset is poorly determined")
     if span < 2.0:
         print(f"  WARNING: stops only {span:.1f} m apart - the frame rotation is poorly determined")
-    al, pos, yaw = fit(st)
+    al, pos, yaw = fit(st, no_offset=args.no_offset, scale=args.scale)
     print(f"\n  stop  run               secs   ZED map (x, y, z)        ZED yaw   error after fit (horiz / vert / yaw)")
     for i, s in enumerate(st):
         e = s["zed"] - pos[i]
@@ -297,6 +317,9 @@ def cmd_fit(args):
           f"({al['t_m'][0]:+.3f}, {al['t_m'][1]:+.3f}, {al['t_m'][2]:+.3f}) m")
     print(f"  body:   ZED pose point is {f[0] * 100:+.1f} cm forward, {f[1] * 100:+.1f} cm right of the "
           f"rigid-body pivot; nose is {al['delta_deg']:+.1f} deg from the rigid-body x axis")
+    if args.scale:
+        print(f"  scale:  ZED map distance = {al['scale']:.4f} x true (mocap) distance "
+              f"({(al['scale'] - 1) * 100:+.2f} %)")
     print(f"  fit:    rms {al['fit_rms_m'] * 100:.1f} cm over {len(st)} stops, headings span {spread:.0f} deg, "
           f"stops up to {span:.1f} m apart")
     al.update({"made": time.strftime("%Y-%m-%d %H:%M:%S"), "source": os.path.abspath(path),
@@ -375,6 +398,10 @@ def main():
     ap.add_argument("--dry", action="store_true", help="--fit: print, do not save")
     ap.add_argument("--stops", default=None, help="--fit: only these stops, e.g. 1-9 (numbers as printed)")
     ap.add_argument("--first", action="store_true", help="--fit: only the first stop of each run (the handoff)")
+    ap.add_argument("--scale", action="store_true",
+                    help="--fit: also fit the ZED map's scale (map metres per true metre)")
+    ap.add_argument("--no-offset", action="store_true",
+                    help="--fit: Motive pivot is on the ZED left lens -> camera offset fixed at 0 (fit rotation+shift only)")
     a = ap.parse_args()
     a.folders = a.fit or []
     a.folder = a.check
