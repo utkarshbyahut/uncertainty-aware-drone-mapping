@@ -16,6 +16,11 @@ Props OFF, drone sitting on its pad in the jig, still. Motive running, rigid bod
   any:   ./run survey_pads --pole-solve    pole centre = mean of the samples (opposite faces cancel the
                                            unknown nose-to-lens distance) -> writes "pole" into
                                            studio_fence_mocap.json; then scp the file to the other drone
+  any:   ./run survey_pads --pole-tape DA DB W
+                                           pole centre from a tape measure (metres), drones in their jigs:
+                                           DA = A's ZED lens -> nearest pole face, DB = B's lens -> nearest
+                                           face, W = pole thickness along the A-B line. Checks DA + W + DB
+                                           against the mocap lens-to-lens distance; keeps the pole's y.
   any:   ./run survey_pads --show          print what is surveyed
   any:   ./run survey_pads --repeat        drone on its pad: how far is it from its pad constant?
                                            (placement repeatability of the jig - run it a few times;
@@ -301,6 +306,43 @@ def cmd_pole_solve():
     print(f"Copy to the other drone:  scp {cfg.FENCE_FILE_PAD} jetson@{other}:{cfg.MAP_DIR}/")
 
 
+def pole_from_tape(pad_a, pad_b, da, db, w):
+    """Pole centre x along the pad A -> pad B line from the tape. Pure: testable.
+    Returns (x_from_a, x_from_b, x_mean, closure_m): closure = DA + W + DB - lens-to-lens distance."""
+    L = math.hypot(pad_b["x"] - pad_a["x"], pad_b["y"] - pad_a["y"])
+    xa = da + w / 2.0
+    xb = L - db - w / 2.0
+    return xa, xb, (xa + xb) / 2.0, da + w + db - L
+
+
+def cmd_pole_tape(da, db, w):
+    fz = json.load(open(cfg.FENCE_FILE_PAD))
+    pa, pb = fz["pad"], (fz.get("pads") or {}).get("pad_b")
+    if pb is None:
+        sys.exit("pad_b is not surveyed yet.")
+    xa, xb, xm, closure = pole_from_tape(pa, pb, da, db, w)
+    L = math.hypot(pb["x"] - pa["x"], pb["y"] - pa["y"])
+    print(f"Tape: DA {da:.3f} + W {w:.3f} + DB {db:.3f} = {da + w + db:.3f} m vs lens-to-lens {L:.3f} m (mocap): "
+          f"closure {closure * 100:+.1f} cm")
+    print(f"  pole centre along A->B: {xa:.3f} m (from A), {xb:.3f} m (from B) -> {xm:.3f} m")
+    if abs(closure) > 0.15:
+        sys.exit("Closure worse than 15 cm - re-measure (tape level and straight, lens to face).")
+    ux, uy = (pb["x"] - pa["x"]) / L, (pb["y"] - pa["y"]) / L
+    old = fz["pole"]
+    lateral = -(old[0] - pa["x"]) * uy + (old[1] - pa["y"]) * ux       # keep the old sideways offset
+    cx, cy = pa["x"] + xm * ux - lateral * uy, pa["y"] + xm * uy + lateral * ux
+    print(f"Pole centre: ({cx:+.3f}, {cy:+.3f})  (was ({old[0]:+.3f}, {old[1]:+.3f}): "
+          f"moved {math.hypot(cx - old[0], cy - old[1]) * 100:.0f} cm)")
+    fz.setdefault("pole_from_map", old)
+    fz["pole"] = [round(cx, 4), round(cy, 4)]
+    fz["pole_surveyed"] = {"method": "tape", "time": time.strftime("%Y-%m-%d %H:%M:%S"), "DA_m": da, "DB_m": db,
+                           "W_m": w, "closure_m": closure, "x_from_a": xa, "x_from_b": xb,
+                           "note": "mocap cannot see the drone next to the pole (occlusion); y kept from the map"}
+    write(cfg.FENCE_FILE_PAD, fz)
+    other = "droneb.local" if cfg.DRONE_NAME == "jetson" else "jetson.local"
+    print(f"Copy to the other drone:  scp {cfg.FENCE_FILE_PAD} jetson@{other}:{cfg.MAP_DIR}/")
+
+
 def cmd_show():
     fr = sf.load_frame()
     print(f"frame ({cfg.FRAME_FILE}): " + (f"theta {fr['theta_deg']:+.3f} deg, t {fr['t_m']}, "
@@ -327,6 +369,8 @@ def main():
     ap.add_argument("--repeat", action="store_true", help="placement vs the pad constant (jig repeatability)")
     ap.add_argument("--pole", action="store_true", help="record one nose-against-pole-face sample")
     ap.add_argument("--pole-solve", action="store_true", help="pole centre from the samples -> fence file")
+    ap.add_argument("--pole-tape", nargs=3, type=float, metavar=("DA", "DB", "W"),
+                    help="pole centre from a tape measure, metres")
     a = ap.parse_args()
     if a.body:
         cmd_body()
@@ -338,6 +382,8 @@ def main():
         cmd_pole()
     elif a.pole_solve:
         cmd_pole_solve()
+    elif a.pole_tape:
+        cmd_pole_tape(*a.pole_tape)
     elif a.pad == "pad_a":
         cmd_pad_a()
     elif a.pad:

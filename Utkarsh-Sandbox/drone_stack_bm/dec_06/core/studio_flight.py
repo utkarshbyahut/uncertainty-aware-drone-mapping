@@ -713,7 +713,8 @@ class StudioDrone:
             col = column_depths(depth_mat.get_data(), self.intr["cy"])
             win = getattr(cfg, "POLE_WINDOW_DEG", 4.0)
             det = find_pole(col, self.intr, exp["u"], exp["depth"], window_deg=win,
-                            tol_m=cfg.POLE_CHECK_TOL_M)
+                            tol_m=max(cfg.POLE_CHECK_TOL_M,
+                                      getattr(cfg, "POLE_CHECK_TOL_FRAC", 0.0) * exp["depth"]))
         except Exception as e:
             return {"ok": False, "why": f"depth read failed: {e}", **exp}
         if not det["found"]:

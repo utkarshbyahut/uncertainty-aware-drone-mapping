@@ -97,7 +97,9 @@ SETTLE_S = 1.5            # pause on arrival before scanning
 GATE_STEADY_S = 1.0       # pose must be steady this long before moving on...
 GATE_STEADY_M = 0.05      # ...within this spread
 GATE_TRACK_ERR_M = 0.35 # drone must be within this of the commanded point
-POLE_CHECK_TOL_M = 0.40   # depth at the predicted pole pixel must match within this
+POLE_CHECK_TOL_M = 0.40   # depth at the predicted pole pixel must match within this...
+POLE_CHECK_TOL_FRAC = 0.10  # ...or this fraction of the predicted depth, if larger: the ZED reads the
+                            # truss 4-8 % short at ~5 m (tape vs ZED, Dec 20), so a flat 0.40 m is too tight
 POLE_HALF_WIDTH_M = 0.15  # 1 ft square pole: face is ~0.15 m from its center
 GATE_RETRY_S = 6.0        # keep re-checking this long before giving up and landing
 # After the handoff, run pure visual odometry: no place memory, so no false
