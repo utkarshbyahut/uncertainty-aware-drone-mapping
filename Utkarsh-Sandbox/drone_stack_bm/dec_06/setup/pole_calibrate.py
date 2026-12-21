@@ -22,7 +22,7 @@ from core import studio_config as cfg
 from core.fence import Fence
 from core.pole_detect import column_depths, find_pole, pole_center_from
 from core.studio_flight import pole_expectation
-from core.zed_utils import current_transform, handoff_start, open_camera
+from core.zed_utils import current_transform, start_tracking, open_camera
 
 
 def measure(zed, intr, pole_guess):
@@ -57,7 +57,7 @@ def main():
     samples = []
     try:
         input("Drone on the pad, facing the pole, props off. Enter to start... ")
-        reader, _ = handoff_start(zed, cfg.AREA_FILE)
+        reader, _ = start_tracking(zed)
         reader.stop()
         print(f"Taught pole center: ({guess[0]:+.3f}, {guess[1]:+.3f})\n")
         n = 0

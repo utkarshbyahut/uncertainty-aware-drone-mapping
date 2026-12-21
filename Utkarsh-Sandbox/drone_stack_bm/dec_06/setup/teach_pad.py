@@ -20,6 +20,7 @@ import sys
 import time
 
 from core import studio_config as cfg
+cfg.set_start_mode("map")   # map tool: teaches poses in the studio.area map frame (frozen baseline)
 STEADY_MAX_M = 0.02      # pose spread while averaging (drone must sit still)
 AVG_S = 2.0
 FLOOR_TOL_M = 0.10       # new pad height must match pad_a's (same floor)

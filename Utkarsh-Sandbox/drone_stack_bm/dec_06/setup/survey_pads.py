@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Survey the take-off pads with mocap, ONCE. The results are constants: flights never read mocap.
+
+Props OFF, drone sitting on its pad in the jig, still. Motive running, rigid body tracked.
+
+  on A:  ./run survey_pads --body          write mocap_body_jetson.json (nose offset, from A's Dec 10 calibration)
+  on B:  ./run survey_pads --body          same for B (mocap_body_droneb.json)
+  on A:  ./run survey_pads pad_a           A on pad A: DEFINES the studio frame (origin = A's lens, x = A's nose),
+                                           and writes studio_fence_mocap.json (net + pole carried over from the
+                                           map fence with A's map calibration; pad_a = 0,0,0,0)
+  on B:  ./run survey_pads pad_b           B on pad B: adds pads.pad_b   (copy studio_frame.json and
+                                           studio_fence_mocap.json from A to B first - see the printout)
+  any:   ./run survey_pads --show          print what is surveyed
+  any:   ./run survey_pads --repeat        drone on its pad: how far is it from its pad constant?
+                                           (placement repeatability of the jig - run it a few times;
+                                            this is a measurement, not a correction)
+
+Redo pad_a (and then pad_b) only if Motive is recalibrated / its ground plane is reset, or the pads move.
+Redoing pad_a changes the studio frame: re-survey pad_b after it.
+"""
+import argparse
+import json
+import math
+import os
+import shutil
+import sys
+import time
+
+from core import studio_config as cfg
+cfg.set_start_mode("pad")
+from core import studio_frame as sf
+
+AVG_S = 3.0
+STILL_POS_M = 0.003       # max spread of the mocap position while averaging
+STILL_YAW_DEG = 0.3
+
+
+def collect(seconds=AVG_S):
+    """Average this drone's rigid body over `seconds` (Motive frame). Exits on any problem."""
+    from core.mocap import MocapReader
+    if cfg.MOCAP_RB_ID is None:
+        sys.exit("MOCAP_RB_ID is not set for this drone (drones/<hostname>.py).")
+    r = MocapReader()
+    if not r.start(timeout=3.0):
+        r.stop()
+        sys.exit(f"Motive is not answering at {cfg.MOCAP_SERVER}.")
+    try:
+        t_end = time.time() + 10.0
+        while r.latest(cfg.MOCAP_RB_ID) is None and time.time() < t_end:
+            time.sleep(0.05)
+        rows, last = [], None
+        t_end = time.time() + seconds
+        while time.time() < t_end:
+            v = r.latest(cfg.MOCAP_RB_ID)
+            if v and v["frame"] != last:
+                last = v["frame"]
+                if not v["valid"]:
+                    sys.exit("Rigid body not tracked (valid = 0). Check Motive, then retry.")
+                rows.append(v)
+            time.sleep(0.005)
+    finally:
+        r.stop()
+    if len(rows) < 30:
+        sys.exit(f"Only {len(rows)} mocap frames in {seconds:.0f} s - is rigid body {cfg.MOCAP_RB_ID} streaming?")
+    n = len(rows)
+    x, y, z = (sum(v[k] for v in rows) / n for k in ("x", "y", "z"))
+    yaw = math.degrees(math.atan2(sum(math.sin(math.radians(v["yaw_deg"])) for v in rows),
+                                  sum(math.cos(math.radians(v["yaw_deg"])) for v in rows)))
+    spread = max(math.dist((x, y, z), (v["x"], v["y"], v["z"])) for v in rows)
+    yspread = max(abs(sf.wrap_deg(v["yaw_deg"] - yaw)) for v in rows)
+    err = sum(v["err_mm"] for v in rows) / n
+    print(f"  mocap: {n} frames, rigid body {cfg.MOCAP_RB_ID} at x={x:+.4f} y={y:+.4f} z={z:+.4f} yaw={yaw:+.2f} "
+          f"(spread {spread * 1000:.1f} mm / {yspread:.2f} deg, marker error {err:.2f} mm)")
+    if spread > STILL_POS_M or yspread > STILL_YAW_DEG:
+        sys.exit("Not still enough - let it settle (nobody touching it) and retry.")
+    return (x, y, z, yaw), {"n": n, "spread_m": spread, "yaw_spread_deg": yspread, "marker_err_mm": err}
+
+
+def backup(path):
+    if os.path.exists(path):
+        b = path.replace(".json", time.strftime("_%Y%m%d_%H%M%S.json"))
+        shutil.copy2(path, b)
+        print(f"  (backup: {b})")
+
+
+def write(path, d):
+    backup(path)
+    with open(path, "w") as fh:
+        json.dump(d, fh, indent=2)
+    print(f"Saved {path}")
+
+
+def cmd_body():
+    al = os.path.join(cfg.MAP_DIR, f"mocap_align_{cfg.DRONE_NAME}.json")
+    try:
+        a = json.load(open(al))
+    except (OSError, ValueError):
+        sys.exit(f"No {al}: this drone has no map-based calibration to take the nose offset from.")
+    b = {"delta_deg": float(a["delta_deg"]), "pivot": "ZED left lens (Motive pivot)",
+         "from": os.path.basename(al), "written": time.strftime("%Y-%m-%d %H:%M:%S"),
+         "rb_id": cfg.MOCAP_RB_ID, "nose_axis": cfg.MOCAP_NOSE_AXIS}
+    if not a.get("no_offset", False) and any(abs(v) > 0.01 for v in a.get("d_rb_m", [0, 0, 0])):
+        print(f"  WARNING: that calibration has a camera offset {a['d_rb_m']} - the studio frame assumes the "
+              f"Motive pivot is ON the ZED lens. Re-fit with --no-offset or move the pivot.")
+    print(f"  nose offset (ZED vs rigid body): {b['delta_deg']:+.2f} deg")
+    write(cfg.MOCAP_BODY_FILE, b)
+
+
+def cmd_pad_a():
+    if (getattr(cfg, "PAD", "pad") or "pad") not in ("pad", "pad_a"):
+        sys.exit(f"This drone's pad is {cfg.PAD}. Survey pad_a with drone A (its studio frame origin).")
+    body = sf.load_body()
+    if body is None:
+        sys.exit("No nose offset for this drone - run ./run survey_pads --body first.")
+    al_path = os.path.join(cfg.MAP_DIR, f"mocap_align_{cfg.DRONE_NAME}.json")
+    try:
+        al = json.load(open(al_path))
+    except (OSError, ValueError):
+        sys.exit(f"Need {al_path} to carry the net corners and pole over from the map fence.")
+    print("Drone A on pad A, props off, still. Averaging mocap ...")
+    pa, stats = collect()
+    frame = sf.define_frame(pa, body["delta_deg"])
+    frame.update({"surveyed": time.strftime("%Y-%m-%d %H:%M:%S"), "by": cfg.DRONE_NAME,
+                  "rb_id": cfg.MOCAP_RB_ID, "delta_deg_used": body["delta_deg"], "pad_a_motive": list(pa),
+                  "stats": stats,
+                  "convention": "studio = M(theta) @ motive + t; yaw = theta - motive_yaw + delta_body; "
+                                "M = Rz(theta) @ diag(1,-1,-1); x fwd (A nose on pad A), y right, z down"})
+    # fence geometry from the map fence (taught by walking, map frame) -> Motive -> studio
+    mf = json.load(open(cfg.FENCE_FILE_MAP))
+    def conv(pt):
+        m = sf.map_to_motive(al, pt[0], pt[1], 0.0)
+        s = sf.studio_point(frame, m)
+        return [round(s[0], 4), round(s[1], 4)]
+    fence = {
+        "frame": "studio frame, mocap-surveyed (see studio_frame.json): x fwd, y right, z down, yaw deg CW",
+        "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "from_map_fence": {"file": os.path.basename(cfg.FENCE_FILE_MAP), "calibration": os.path.basename(al_path),
+                           "note": "net corners and pole carried over with the map calibration (2% map scale "
+                                   "removed); verify the pole with the pole check from each pad"},
+        "net_corners": [conv(c) for c in mf["net_corners"]],
+        "pole": conv(mf["pole"]),
+        "pad": {"x": 0.0, "y": 0.0, "z": 0.0, "yaw": 0.0, "surveyed": frame["surveyed"]},
+        "pads": {},
+    }
+    if "pole_touch_taught" in mf:
+        fence["pole_touch_taught"] = conv(mf["pole_touch_taught"])
+    old = None
+    if os.path.exists(cfg.FENCE_FILE_PAD):
+        old = json.load(open(cfg.FENCE_FILE_PAD))
+    print(f"\nStudio frame: theta {frame['theta_deg']:+.3f} deg, t = ({frame['t_m'][0]:+.4f}, "
+          f"{frame['t_m'][1]:+.4f}, {frame['t_m'][2]:+.4f})")
+    print(f"  pole: map {mf['pole']} -> studio {fence['pole']}")
+    for a, b in zip(mf["net_corners"], fence["net_corners"]):
+        print(f"  net corner: map ({a[0]:+.2f}, {a[1]:+.2f}) -> studio ({b[0]:+.2f}, {b[1]:+.2f})")
+    if old and old.get("pads"):
+        print("  NOTE: pad_b from the old survey is DROPPED (the frame changed) - re-survey pad_b with B.")
+    write(cfg.FRAME_FILE, frame)
+    write(cfg.FENCE_FILE_PAD, fence)
+    print("\nNext: copy both files to B, then on B (on pad B):  ./run survey_pads pad_b")
+    print(f"  scp {cfg.FRAME_FILE} {cfg.FENCE_FILE_PAD} jetson@droneb.local:{cfg.MAP_DIR}/")
+
+
+def cmd_pad(name):
+    if (getattr(cfg, "PAD", "pad") or "pad") != name:
+        sys.exit(f"This drone takes off from {cfg.PAD}, not {name}. Survey each pad with the drone that uses it.")
+    frame, body = sf.load_frame(), sf.load_body()
+    if frame is None:
+        sys.exit(f"No {cfg.FRAME_FILE}: survey pad_a with drone A first and copy it here.")
+    if body is None:
+        sys.exit("No nose offset for this drone - run ./run survey_pads --body first.")
+    try:
+        fence = json.load(open(cfg.FENCE_FILE_PAD))
+    except (OSError, ValueError):
+        sys.exit(f"No {cfg.FENCE_FILE_PAD}: copy it from A (written by survey_pads pad_a).")
+    print(f"Drone {cfg.DRONE_NAME} on {name}, props off, still. Averaging mocap ...")
+    pm, stats = collect()
+    s = sf.motive_to_studio(frame, body, *pm)
+    entry = {"x": s[0], "y": s[1], "z": s[2], "yaw": s[3], "surveyed": time.strftime("%Y-%m-%d %H:%M:%S"),
+             "by": cfg.DRONE_NAME, "motive": list(pm), "stats": stats}
+    print(f"\n{name}: x={s[0]:+.4f} y={s[1]:+.4f} z={s[2]:+.4f} yaw={s[3]:+.2f}  "
+          f"({math.hypot(s[0], s[1]):.2f} m from pad_a)")
+    old = (fence.get("pads") or {}).get(name)
+    if old:
+        print(f"  previous survey: x={old['x']:+.4f} y={old['y']:+.4f} yaw={old['yaw']:+.2f} "
+              f"-> moved {math.hypot(s[0] - old['x'], s[1] - old['y']) * 100:.1f} cm")
+    fence.setdefault("pads", {})[name] = entry
+    write(cfg.FENCE_FILE_PAD, fence)
+    print(f"Copy it back to A:  scp {cfg.FENCE_FILE_PAD} jetson@jetson.local:{cfg.MAP_DIR}/")
+
+
+def cmd_repeat():
+    """Where is the drone now vs its pad constant? Placement repeatability of the jig (data only)."""
+    from core.fence import Fence
+    frame, body = sf.load_frame(), sf.load_body()
+    if frame is None or body is None:
+        sys.exit("Need studio_frame.json and the nose offset (survey first).")
+    pad = Fence.load().pad
+    pm, _ = collect(2.0)
+    s = sf.motive_to_studio(frame, body, *pm)
+    d = math.hypot(s[0] - pad["x"], s[1] - pad["y"])
+    dy = sf.wrap_deg(s[3] - pad["yaw"])
+    print(f"\nPlacement vs pad constant: {d * 100:.1f} cm (dx {(s[0] - pad['x']) * 100:+.1f}, "
+          f"dy {(s[1] - pad['y']) * 100:+.1f}), heading {dy:+.2f} deg")
+    log = os.path.join(cfg.MAP_DIR, f"pad_repeat_{cfg.DRONE_NAME}.csv")
+    new = not os.path.exists(log)
+    with open(log, "a") as fh:
+        if new:
+            fh.write("time,pad,dx_m,dy_m,dyaw_deg\n")
+        fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')},{getattr(cfg, 'PAD', 'pad')},{s[0] - pad['x']:.4f},"
+                 f"{s[1] - pad['y']:.4f},{dy:.3f}\n")
+    print(f"  appended to {log}")
+
+
+def cmd_show():
+    fr = sf.load_frame()
+    print(f"frame ({cfg.FRAME_FILE}): " + (f"theta {fr['theta_deg']:+.3f} deg, t {fr['t_m']}, "
+                                           f"surveyed {fr.get('surveyed')}" if fr else "NOT SURVEYED"))
+    b = sf.load_body()
+    print(f"nose offset ({cfg.MOCAP_BODY_FILE}): " + (f"{b['delta_deg']:+.2f} deg ({b.get('source', b.get('from'))})"
+                                                     if b else "none"))
+    try:
+        f = json.load(open(cfg.FENCE_FILE_PAD))
+    except (OSError, ValueError):
+        print(f"fence ({cfg.FENCE_FILE_PAD}): NOT SURVEYED")
+        return
+    print(f"pole {f['pole']}, net corners {f['net_corners']}")
+    print(f"pad_a {f['pad']}")
+    for k, v in (f.get("pads") or {}).items():
+        print(f"{k} x={v['x']:+.4f} y={v['y']:+.4f} z={v['z']:+.4f} yaw={v['yaw']:+.2f} ({v.get('surveyed')})")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("pad", nargs="?", choices=["pad_a", "pad_b"])
+    ap.add_argument("--body", action="store_true", help="write this drone's nose offset file")
+    ap.add_argument("--show", action="store_true")
+    ap.add_argument("--repeat", action="store_true", help="placement vs the pad constant (jig repeatability)")
+    a = ap.parse_args()
+    if a.body:
+        cmd_body()
+    elif a.show:
+        cmd_show()
+    elif a.repeat:
+        cmd_repeat()
+    elif a.pad == "pad_a":
+        cmd_pad_a()
+    elif a.pad:
+        cmd_pad(a.pad)
+    else:
+        ap.print_help()
+
+
+if __name__ == "__main__":
+    main()

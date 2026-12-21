@@ -190,6 +190,49 @@ mon_running = bool(user_14569 and "safety_mon" in user_14569.group(1))
 check("port 14569 not taken by anything except the monitor", not user_14569 or mon_running,
       user_14569.group(1) if user_14569 else "free")
 
+# ---------------------------------------------------------------- Dec 20: map-free paper flights
+print("\nMap-free start (paper flights)")
+import json as _json
+sys.path.insert(0, HERE)
+from core import studio_config as _cfg
+_cfg.set_start_mode("pad")
+r = subprocess.run([sys.executable, "-m", "core.studio_frame"], cwd=HERE, capture_output=True, text=True, timeout=60)
+check("studio frame math (Motive <-> studio round trips)", r.returncode == 0, (r.stdout.strip() or r.stderr.strip())[-80:])
+zu, sfl, lb = read(code_path("zed_utils.py")) or "", read(code_path("studio_flight.py")) or "", read(code_path("flight_logbook.py")) or ""
+check("pad start: VIO starts at the pad constant, gravity sets roll/pitch",
+      "def pad_start" in zu and "gravity=True" in zu and "start_tracking(self.zed, self.fence.pad)" in sfl)
+check("flight log has ZED covariance + referee (studio frame) columns", "EXTRA_COLS" in sfl and "pose_covariance" in sfl)
+check("run registry (every attempt, exclusion reasons)", "REGISTRY_COLS" in lb and "def registry_status" in lb)
+_fr = None
+try:
+    _fr = _json.load(open(_cfg.FRAME_FILE))
+except Exception:
+    pass
+check("studio frame surveyed (studio_frame.json)", _fr is not None,
+      f"theta {_fr['theta_deg']:+.2f} deg, {_fr.get('surveyed')}" if _fr else "run ./run survey_pads pad_a on A")
+from core import studio_frame as _sfm
+_b = _sfm.load_body()
+check("nose offset for this rigid body", _b is not None and os.path.exists(_cfg.MOCAP_BODY_FILE),
+      (f"{_b['delta_deg']:+.2f} deg" + ("" if os.path.exists(_cfg.MOCAP_BODY_FILE) else " - only the fallback: run ./run survey_pads --body"))
+      if _b else "run ./run survey_pads --body")
+_pad = getattr(_cfg, "PAD", "pad") or "pad"
+try:
+    _fz = _json.load(open(_cfg.FENCE_FILE_PAD))
+    _p = _fz["pad"] if _pad in ("pad", "pad_a") else (_fz.get("pads") or {}).get(_pad)
+    check(f"this drone's pad ({_pad}) surveyed in studio_fence_mocap.json", _p is not None,
+          f"x={_p['x']:+.3f} y={_p['y']:+.3f} yaw={_p['yaw']:+.2f}" if _p else f"run ./run survey_pads {_pad} on this drone")
+    _ok_b = (_fz.get("pads") or {}).get("pad_b") is not None
+    check("pad_b in the same file (halves need both pads)", _ok_b, "" if _ok_b else "survey pad_b with B, copy the file to A")
+except Exception:
+    check(f"this drone's pad ({_pad}) surveyed in studio_fence_mocap.json", False, "no studio_fence_mocap.json yet")
+if _fr is not None and os.path.exists(_cfg.FENCE_FILE_PAD):
+    try:
+        from core.fence import Fence as _F
+        _F.load()
+        check("studio fence loads (pad-start mode)", True)
+    except Exception as e:
+        check("studio fence loads (pad-start mode)", False, str(e)[:120])
+
 # ---------------------------------------------------------------- phase 1: C++ safety monitor
 print("\nPhase 1: C++ safety monitor")
 mon = os.path.join(HERE, "cpp", "build", "safety_monitor")

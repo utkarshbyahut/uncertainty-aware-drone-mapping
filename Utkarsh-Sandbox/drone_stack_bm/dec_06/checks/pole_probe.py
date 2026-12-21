@@ -16,7 +16,7 @@ import pyzed.sl as sl
 from core import studio_config as cfg
 from core.fence import Fence
 from core.studio_flight import pole_expectation
-from core.zed_utils import current_transform, handoff_start, open_camera
+from core.zed_utils import current_transform, start_tracking, open_camera
 
 
 def main():
@@ -25,7 +25,7 @@ def main():
     cam = zed.get_camera_information().camera_configuration.calibration_parameters.left_cam
     intr = {"fx": float(cam.fx), "cx": float(cam.cx), "cy": float(cam.cy)}
     try:
-        reader, _ = handoff_start(zed, cfg.AREA_FILE)
+        reader, _ = start_tracking(zed)
         reader.stop()
         got = current_transform(zed, frames=15)
         if got is None:

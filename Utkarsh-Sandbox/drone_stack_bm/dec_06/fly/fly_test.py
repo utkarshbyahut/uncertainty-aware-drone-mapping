@@ -945,7 +945,13 @@ def main():
     ap.add_argument("--reverse", action="store_true", help="loiter: go round the pole the other way")
     ap.add_argument("--quick", action="store_true", help="logbook: skip the questions (reuse names)")
     ap.add_argument("--no-log", action="store_true", help="don't file this run in the logbook")
+    ap.add_argument("--start", choices=["pad", "map"], default=cfg.START_MODE,
+                    help="pad = map-free start from the surveyed pad constant (paper flights); "
+                         "map = relocalize in studio.area (frozen Dec 10 baseline, ablation)")
+    ap.add_argument("--campaign", default="",
+                    help="data campaign tag for the run registry, e.g. cert / mapstart / shakedown")
     args = ap.parse_args()
+    cfg.set_start_mode(args.start)          # before anything loads the fence
     if not 0.5 <= args.alt <= cfg.ALT_MAX_M:
         sys.exit(f"--alt must be between 0.5 and {cfg.ALT_MAX_M} m")
     if args.cmd not in ("ground", "ground-tour") and args.no_px4 and not (args.cmd == "follow" and args.dry):
@@ -955,7 +961,7 @@ def main():
     book = None
     if not args.no_log:
         from core.flight_logbook import Logbook
-        kind = args.cmd + (f"-{args.tour}" if args.cmd == "loiter" else "") + ("-rev" if getattr(args, "reverse", False) else "") + ("-dry" if getattr(args, "dry", False) else "")
+        kind = args.cmd + (f"-{args.tour}" if args.cmd == "loiter" else "") + ("-rev" if getattr(args, "reverse", False) else "") + ("-dry" if getattr(args, "dry", False) else "") + ("-mapstart" if args.start == "map" else "")
         book = Logbook(kind, args)
         book.ask_before(quick=args.quick)
     outcome = "ok"

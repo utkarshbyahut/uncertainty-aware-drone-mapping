@@ -37,6 +37,14 @@ from core.halves import Half
 # grab, ~33 ms after t_unix / t, which are read before it). Blank = no mocap.
 MOCAP_COLS = ["t_unix", "mc_x", "mc_y", "mc_z", "mc_qx", "mc_qy", "mc_qz", "mc_qw", "mc_yaw",
               "mc_err_mm", "mc_ok", "mc_age_ms", "mc_frame"]
+# Dec 20 (paper flights), appended after MOCAP_COLS:
+#   cov_* = the ZED's own reported pose covariance, studio axes (m^2; cov_yaw in rad^2) -
+#           input to the covariance (k-sigma) baseline. Blank if the SDK gives none.
+#   mc_s* = the same mocap pose in the STUDIO frame (studio_frame.json + mocap_body_<host>.json):
+#           the referee, directly comparable with x, y, z, yaw in pad-start flights. Blank if not surveyed.
+#           In --start map flights x, y, z are in the MAP frame instead (convert before comparing).
+EXTRA_COLS = ["cov_xx", "cov_yy", "cov_xy", "cov_zz", "cov_yaw", "mc_sx", "mc_sy", "mc_sz", "mc_syaw",
+              "start_mode"]
 
 
 class FlightAbort(Exception):
@@ -414,9 +422,14 @@ class StudioDrone:
         self._log_fh = open(self.log_path, "w", newline="")
         self._log = csv.writer(self._log_fh)
         self._log.writerow(["t", "fps", "x", "y", "z", "yaw", "sp_x", "sp_y", "sp_z", "sp_yaw",
-                            "vx", "vy", "vz", "clamped", "breach", "fault", "flying"] + MOCAP_COLS)
+                            "vx", "vy", "vz", "clamped", "breach", "fault", "flying"] + MOCAP_COLS + EXTRA_COLS)
         self._t0 = time.time()
         self.mc = None                # OptiTrack reader (ground truth only, started in connect())
+        self._cov = None              # latest ZED pose covariance (studio axes), see EXTRA_COLS
+        self._cov_api = True
+        from core import studio_frame as _sf
+        self._sf = _sf
+        self._sframe, self._sbody = _sf.load_frame(), _sf.load_body()   # referee logging only
         self._mc_tag = tag
         perf.start(os.path.join(cfg.LOG_DIR, "perf", time.strftime(f"perf_{tag}_%Y%m%d_%H%M%S.csv")))
 
@@ -436,7 +449,7 @@ class StudioDrone:
 
     def connect(self):
         import pyzed.sl as sl
-        from core.zed_utils import handoff_start, open_camera
+        from core.zed_utils import start_tracking, open_camera
         self.sl = sl
         print(self.fence.describe())
         if self.half:
@@ -448,7 +461,7 @@ class StudioDrone:
         except Exception as e:
             self.intr = None
             print(f"  (camera intrinsics unavailable: {e} - pole check disabled)")
-        reader, _ = handoff_start(self.zed, cfg.AREA_FILE)
+        reader, _ = start_tracking(self.zed, self.fence.pad)
         reader.stop()   # our own loop takes over the camera from here
         self._start_mocap()
 
@@ -481,6 +494,9 @@ class StudioDrone:
                 print("\r  waiting for PX4 local position...", end="", flush=True)
                 time.sleep(0.5)
             print("\r  PX4 local position OK.              ")
+        print(f"Start mode: {cfg.START_MODE} ({'map-free, from the surveyed pad constant' if cfg.START_MODE == 'pad' else 'map relocalization (frozen baseline)'})"
+              f"; fence {os.path.basename(cfg.FENCE_FILE)}; referee frame "
+              f"{'OK' if self._sframe and self._sbody else 'NOT SURVEYED (mc_s* blank)'}")
         print(f"Connected. Tracking {self.fps:.0f} fps, pose x={self.pose[0]:+.2f} y={self.pose[1]:+.2f} "
               f"yaw={self.pose[3]:+.1f}. Log: {self.log_path}")
 
@@ -506,18 +522,26 @@ class StudioDrone:
             print(f"  mocap: disabled ({type(e).__name__}: {e})")
 
     def _mocap_cols(self, now):
-        """This drone's latest mocap pose for the CSV row (Motive frame, m / deg), blanks if none."""
-        blank = [f"{now:.4f}"] + [""] * (len(MOCAP_COLS) - 1)
+        """This drone's latest mocap pose for the CSV row (Motive frame, m / deg), blanks if none,
+        followed by EXTRA_COLS (ZED covariance, the mocap pose in the studio frame, start mode)."""
+        c = self._cov
+        cov = ([f"{c[0]:.6g}", f"{c[1]:.6g}", f"{c[2]:.6g}", f"{c[3]:.6g}", f"{c[4]:.6g}"] if c else [""] * 5)
+        tail_blank = cov + [""] * 4 + [cfg.START_MODE]
+        blank = [f"{now:.4f}"] + [""] * (len(MOCAP_COLS) - 1) + tail_blank
         if self.mc is None:
             return blank
         try:
             v = self.mc.latest(cfg.MOCAP_RB_ID)
             if v is None:
                 return blank
+            ss = [""] * 4
+            if self._sframe and self._sbody and v["valid"]:
+                q = self._sf.motive_to_studio(self._sframe, self._sbody, v["x"], v["y"], v["z"], v["yaw_deg"])
+                ss = [f"{q[0]:.4f}", f"{q[1]:.4f}", f"{q[2]:.4f}", f"{q[3]:.2f}"]
             return [f"{now:.4f}", f"{v['x']:.4f}", f"{v['y']:.4f}", f"{v['z']:.4f}",
                     f"{v['qx']:.5f}", f"{v['qy']:.5f}", f"{v['qz']:.5f}", f"{v['qw']:.5f}",
                     f"{v['yaw_deg']:.2f}", f"{v['err_mm']:.2f}", int(v["valid"]),
-                    f"{(time.time() - v['t_rx']) * 1000.0:.1f}", v["frame"]]
+                    f"{(time.time() - v['t_rx']) * 1000.0:.1f}", v["frame"]] + cov + ss + [cfg.START_MODE]
         except Exception:
             return blank
 
@@ -568,6 +592,13 @@ class StudioDrone:
                             self._set_fault(f"JUMP {d:.2f} m in one frame (false match?)", (x, y, z), yaw_deg)
                     prev, prev_t = (x, y, z), now
                     self.pose = (x, y, z, yaw_deg)
+                    if self._cov_api:
+                        try:   # ZED frame (z up, y left) -> studio axes: y and z flip, so xy flips sign
+                            cz = zpose.pose_covariance
+                            self._cov = (float(cz[0]), float(cz[7]), -float(cz[1]), float(cz[14]), float(cz[35]))
+                        except Exception:
+                            self._cov_api = False
+                            self._cov = None
                     self.lost = 0
                     stamps.append(now)
                     self._recent.append((now, x, y, z))

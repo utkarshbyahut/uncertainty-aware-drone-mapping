@@ -27,7 +27,10 @@ STACK_ROOT = os.path.dirname(HERE)                          # drone_stack_bm/
 DATA_DIR = os.environ.get("DRONE_DATA_DIR", os.path.join(STACK_ROOT, "data"))
 MAP_DIR = os.path.join(DATA_DIR, "maps")
 AREA_FILE = os.path.join(MAP_DIR, "studio.area")
-FENCE_FILE = os.path.join(MAP_DIR, "studio_fence.json")
+FENCE_FILE_MAP = os.path.join(MAP_DIR, "studio_fence.json")         # map frame (frozen baseline)
+FENCE_FILE_PAD = os.path.join(MAP_DIR, "studio_fence_mocap.json")   # studio frame surveyed with mocap
+FRAME_FILE = os.path.join(MAP_DIR, "studio_frame.json")             # Motive -> studio frame (survey_pads.py)
+FENCE_FILE = FENCE_FILE_MAP                                         # set by set_start_mode() below
 RELOC_SAMPLES_FILE = os.path.join(MAP_DIR, "reloc_samples.csv")
 LOG_DIR = os.path.join(DATA_DIR, "flight_logs")
 VENDOR_DIR = os.path.join(STACK_ROOT, "vendor")
@@ -153,3 +156,26 @@ if os.path.exists(DRONE_FILE):
     globals().update({_k: _v for _k, _v in vars(_mod).items() if _k.isupper()})
 else:
     DRONE_FILE = None
+
+# ---------------- Start mode (Dec 20: map-free paper flights) ----------------
+# "pad": NO map. Tracking starts from the surveyed pose of this drone's pad (a constant in
+#        studio_fence_mocap.json, measured once with mocap by survey_pads.py) and runs pure VIO.
+#        Mocap is never read to fly - it is only logged as the referee.
+# "map": the frozen Dec 10 baseline - relocalize in studio.area on the pad, then pure VIO.
+# Per flight: ./fly.sh hover --start map   (default below; env DRONE_START also works)
+START_MODE = os.environ.get("DRONE_START", "pad")
+MOCAP_BODY_FILE = os.path.join(MAP_DIR, f"mocap_body_{DRONE_NAME}.json")   # nose offset of this rigid body
+PAD_START_CHECK_M = 0.02      # tracking must restart within this of the pad constant...
+PAD_START_CHECK_DEG = 1.0     # ...and this in heading, or the flight stops
+
+
+def set_start_mode(mode):
+    """Switch every file path that depends on the start mode. Call before loading the fence."""
+    global START_MODE, FENCE_FILE
+    if mode not in ("pad", "map"):
+        raise ValueError(f"start mode must be 'pad' or 'map', not {mode!r}")
+    START_MODE = mode
+    FENCE_FILE = FENCE_FILE_PAD if mode == "pad" else FENCE_FILE_MAP
+
+
+set_start_mode(START_MODE)

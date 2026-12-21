@@ -197,10 +197,12 @@ class Fence:
         self.alt_max, self.alt_hard = alt_max, alt_hard
 
     @classmethod
-    def load(cls, path=cfg.FENCE_FILE, pad_name=None, **kw):
+    def load(cls, path=None, pad_name=None, **kw):
         """pad_name (default cfg.PAD, else "pad"): which taught pad this drone uses.
         "pad" / "pad_a" = the original pad (the map origin); others live in d["pads"]
-        (taught with teach_pad.py). Everything that uses fence.pad follows it."""
+        (taught with teach_pad.py). Everything that uses fence.pad follows it.
+        path (default cfg.FENCE_FILE, read at call time so --start can switch it)."""
+        path = path or cfg.FENCE_FILE
         with open(path) as fh:
             d = json.load(fh)
         name = pad_name or getattr(cfg, "PAD", "pad") or "pad"
@@ -372,14 +374,14 @@ def self_test():
 # ---------------- Live watch (Step 4, props off) ----------------
 
 def watch():
-    from core.zed_utils import handoff_start, open_camera
+    from core.zed_utils import start_tracking, open_camera
     f = Fence.load()
     print(f.describe())
     input("\nDrone on the pad, facing the pole, hands off. Press Enter to start (handoff like a flight)... ")
     zed = open_camera()
     reader = None
     try:
-        reader, _ = handoff_start(zed, cfg.AREA_FILE)
+        reader, _ = start_tracking(zed)
         print("\nProps off. Carry the drone toward the nets / pole / up high and watch for BREACH. "
               "Ctrl-C to stop.\n")
         was_breach = False

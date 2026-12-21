@@ -33,7 +33,7 @@ import numpy as np
 import pyzed.sl as sl
 
 from core import studio_config as cfg
-from core.zed_utils import enable_tracking, handoff_start, open_camera
+from core.zed_utils import enable_tracking, start_tracking, open_camera
 
 try:
     import cv2
@@ -173,7 +173,7 @@ def main():
         enable_tracking(zed, None, area_memory=False)
     else:
         print("Drone ON THE PAD for the map start (or use --no-map).")
-        reader, _ = handoff_start(zed, cfg.AREA_FILE)
+        reader, _ = start_tracking(zed)
         reader.stop()
 
     # warm-up: the first inference on TensorRT/CUDA is slow

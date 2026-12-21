@@ -12,6 +12,7 @@ the MODEL drone keeps GUARD_BUDGET_M = 0.25 m on the safe side of each line:
 Each guard check is also run with the OLD (nov_25) behaviour where that makes sense, to show it can fail.
 """
 import math
+import os
 import random
 import sys
 
@@ -58,6 +59,8 @@ class DroneModel:
         return tuple(self.p)
 
 
+if not os.path.exists(cfg.FENCE_FILE):     # studio not surveyed yet: test on the map fence geometry
+    cfg.set_start_mode("map")
 FENCE = Fence.load()
 KO = KeepOut.from_fence(FENCE)
 POLE = FENCE.pole

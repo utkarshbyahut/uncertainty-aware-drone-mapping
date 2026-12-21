@@ -23,6 +23,7 @@ import sys
 import time
 
 from core import studio_config as cfg
+cfg.set_start_mode("map")   # map tool: teaches poses in the studio.area map frame (frozen baseline)
 from core.fence import Fence, order_ccw
 
 

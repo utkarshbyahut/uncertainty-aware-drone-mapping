@@ -18,7 +18,7 @@ from mavsdk.plugins.mocap import AngleBody, Covariance, Mocap, PositionBody, Vis
 from mavsdk.plugins.telemetry import Telemetry
 
 from core import studio_config as cfg
-from core.zed_utils import enable_tracking, handoff_start, open_camera
+from core.zed_utils import enable_tracking, start_tracking, open_camera
 
 stats = {"sent": 0, "errors": 0, "last_err": "", "pose": None, "running": True}
 
@@ -65,7 +65,7 @@ def main():
         for _ in range(60):
             zed.grab()
     else:
-        reader, _ = handoff_start(zed, cfg.AREA_FILE)
+        reader, _ = start_tracking(zed)
         reader.stop()
 
     mav = Mavsdk(Configuration.create_with_component_type(ComponentType.GROUND_STATION))

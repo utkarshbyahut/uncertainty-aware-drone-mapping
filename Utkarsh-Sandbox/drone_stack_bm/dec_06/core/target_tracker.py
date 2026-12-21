@@ -465,12 +465,12 @@ def main():
     ap.add_argument("--no-map", action="store_true")
     args = ap.parse_args()
     import pyzed.sl as sl
-    from core.zed_utils import enable_tracking, handoff_start, open_camera, pose_to_map
+    from core.zed_utils import enable_tracking, start_tracking, open_camera, pose_to_map
     zed = open_camera()
     if args.no_map:
         enable_tracking(zed, None, area_memory=False)
     else:
-        reader, _ = handoff_start(zed, cfg.AREA_FILE)
+        reader, _ = start_tracking(zed)
         reader.stop()
     os.makedirs(cfg.LOG_DIR, exist_ok=True)
     log = os.path.join(cfg.LOG_DIR, time.strftime("targets_bench_%Y%m%d_%H%M%S.log"))

@@ -42,3 +42,25 @@ A new code folder only needs the code copied; it finds the same maps and logs.
 OptiTrack is ground truth only: it is logged, never sent to PX4. Settings: `MOCAP_*` in
 `core/studio_config.py`, rigid-body id per drone in `drones/<hostname>.py`.
 `./run mocap` prints live poses.
+
+## Map-free start (default from Dec 20)
+
+Flights start from the surveyed pose of the drone's pad, which is a constant, and run pure VIO. The studio map is not loaded. The studio frame is a fixed rigid transform of Motive's frame. Its origin is drone A's ZED lens on pad A, and x points along A's nose. Mocap is read once, to survey the pads. In flight it is only logged as the referee (`mc_s*` columns), never used to fly.
+
+One-time survey (props off, drone in its pad jig, Motive tracking it):
+
+    A:  ./run survey_pads --body      # nose offset of A's rigid body
+    B:  ./run survey_pads --body
+    A:  ./run survey_pads pad_a       # defines the studio frame + studio_fence_mocap.json
+        scp the two files it names to B
+    B:  ./run survey_pads pad_b       # adds pad_b; scp studio_fence_mocap.json back to A
+    A,B: ./run stack_check            # "Map-free start" section all PASS
+    A,B: ./run survey_pads --repeat   # re-place the drone a few times: jig repeatability (data only)
+
+Flights:
+
+    ./fly.sh hover --campaign shakedown        # map-free (default)
+    ./joint.sh loiter --tour half --campaign cert
+    ./joint.sh loiter --tour half --start map --campaign mapstart   # frozen-map baseline (ablation)
+
+Every attempt goes into `flight_logs/registry.csv`, including aborted ones. Each row is marked valid, excluded with a written reason, or ground. Nothing is renumbered, and paper IDs are assigned later from this file.

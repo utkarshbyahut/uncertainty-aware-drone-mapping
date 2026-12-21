@@ -62,13 +62,15 @@ def open_camera():
     return zed
 
 
-def enable_tracking(zed, area_file=None, initial_transform=None, area_memory=True):
+def enable_tracking(zed, area_file=None, initial_transform=None, area_memory=True, gravity=None):
     """With area_file, poses come out in that map's frame once the camera
     relocalizes; without it, a fresh session starts here. With
     initial_transform (an sl.Transform), the session starts AT that pose -
-    used for the map->no-map handoff so coordinates stay in the studio frame."""
+    used for the map->no-map handoff so coordinates stay in the studio frame.
+    gravity: None = only for a fresh session (handoff keeps the full pose);
+    True with initial_transform = take x, y, z, yaw from it and roll/pitch from the IMU (pad start)."""
     tp = sl.PositionalTrackingParameters()
-    tp.set_gravity_as_origin = initial_transform is None
+    tp.set_gravity_as_origin = (initial_transform is None) if gravity is None else bool(gravity)
     tp.enable_area_memory = area_memory
     if initial_transform is not None:
         tp.set_initial_world_transform(initial_transform)
@@ -88,6 +90,7 @@ def enable_tracking(zed, area_file=None, initial_transform=None, area_memory=Tru
     except Exception:
         mode = "?"
     what = ("loading " + area_file if area_file else
+            "starting from a given pose (pad start)" if initial_transform is not None and gravity else
             "starting from a given pose (handoff)" if initial_transform is not None else "new map")
     print(f"Tracking: mode={mode}, area memory {'on' if area_memory else 'off'}, {what}")
 
@@ -293,6 +296,57 @@ class StatusPrinter:
                 self._jumps_seen += 1
             print("\r" + status_line(self.reader, **self.kw).ljust(140), end="", flush=True)
             self._stop.wait(self.period)
+
+
+def studio_to_transform(x, y, z, yaw_deg):
+    """Studio pose (x fwd, y right, z down, yaw + clockwise) -> sl.Transform in the ZED's
+    RIGHT_HANDED_Z_UP_X_FWD world (inverse of pose_to_map). Yaw only: roll/pitch come from gravity."""
+    psi = math.radians(-float(yaw_deg))
+    t = sl.Translation()
+    t.init_vector(float(x), float(-y), float(-z))
+    o = sl.Orientation()
+    o.init_vector(0.0, 0.0, math.sin(psi / 2.0), math.cos(psi / 2.0))
+    T = sl.Transform()
+    T.set_translation(t)
+    T.set_orientation(o)
+    return T
+
+
+def pad_start(zed, pad):
+    """Map-free start: begin pure VIO AT the surveyed pad pose (a constant, measured once with
+    mocap - mocap is not read here). pad = {"x", "y", "z", "yaw"} in the studio frame.
+    Returns (reader, pose). Raises if tracking does not come up at that pose."""
+    T = studio_to_transform(pad["x"], pad["y"], pad["z"], pad["yaw"])
+    enable_tracking(zed, None, initial_transform=T, area_memory=False, gravity=True)
+    got = None
+    for _ in range(5):
+        got = current_transform(zed)
+        if got:
+            break
+    if got is None:
+        raise RuntimeError("Tracking did not start at the pad pose.")
+    p = got[1]
+    d = math.dist((p[0], p[1]), (pad["x"], pad["y"]))
+    dyaw = abs(wrap_deg(p[3] - pad["yaw"]))
+    print(f"Pad start: VIO began at x={p[0]:+.3f} y={p[1]:+.3f} z={p[2]:+.3f} yaw={p[3]:+.1f} "
+          f"(pad constant x={pad['x']:+.3f} y={pad['y']:+.3f} yaw={pad['yaw']:+.1f}: "
+          f"{d * 100:.1f} cm / {dyaw:.2f} deg)")
+    if d > cfg.PAD_START_CHECK_M or dyaw > cfg.PAD_START_CHECK_DEG:
+        raise RuntimeError("Tracking did not start at the pad pose - not safe to continue.")
+    reader = ZedPoseReader(zed)
+    reader.start()
+    return reader, p
+
+
+def start_tracking(zed, pad=None):
+    """Start tracking the way cfg.START_MODE says: 'pad' (map-free, from the pad constant)
+    or 'map' (relocalize in studio.area, then hand off to pure VIO). Returns (reader, pose)."""
+    if cfg.START_MODE == "pad":
+        if pad is None:
+            from core.fence import Fence
+            pad = Fence.load().pad
+        return pad_start(zed, pad)
+    return handoff_start(zed, cfg.AREA_FILE)
 
 
 def handoff_start(zed, area_file, timeout=60.0, show_status=True):

@@ -25,9 +25,16 @@ INDEX = os.path.join(cfg.LOG_DIR, "index.csv")
 INDEX_COLS = ["date", "flight", "kind", "folder", "start", "operator", "pilot", "battery", "goal",
               "outcome", "faults", "airborne_s", "max_alt_m", "track_err_p95_m", "yaw_err_p95_deg",
               "landing_offset_m", "note"]
+# Run registry (Dec 20): EVERY attempt, one row, never renumbered. Paper dataset IDs are assigned
+# later from this file (analysis), so logbook numbers can have gaps without hiding anything:
+# a run is either in the dataset or excluded WITH a written reason.
+REGISTRY = os.path.join(cfg.LOG_DIR, "registry.csv")
+REGISTRY_COLS = ["date", "flight", "drone", "kind", "start_mode", "campaign", "folder", "start", "end",
+                 "outcome", "faults", "airborne_s", "battery", "status", "reason", "paper_id"]
 CODE_FILES = ["fly/fly_test.py", "core/studio_flight.py", "core/zed_utils.py", "core/loiter.py",
               "core/fence.py", "core/pole_detect.py", "core/studio_config.py", "core/halves.py",
-              "core/target_tracker.py", "analysis/flight_report.py", "core/mocap.py"]
+              "core/target_tracker.py", "analysis/flight_report.py", "core/mocap.py",
+              "core/studio_frame.py"]
 
 
 class _Tee:
@@ -127,6 +134,11 @@ class Logbook:
             self.meta["code"]["drones/" + os.path.basename(df)] = _sha(df)
         self.meta["drone"] = getattr(cfg, "DRONE_NAME", None)
         self.meta["fence_sha"] = _sha(cfg.FENCE_FILE)
+        self.meta["fence_file"] = os.path.basename(cfg.FENCE_FILE)
+        self.meta["start_mode"] = cfg.START_MODE
+        self.meta["campaign"] = self.args.get("campaign", "")
+        self.meta["studio_frame_sha"] = _sha(cfg.FRAME_FILE)
+        self.meta["mocap_body_sha"] = _sha(cfg.MOCAP_BODY_FILE)
         try:
             st = os.stat(cfg.AREA_FILE)
             self.meta["map"] = {"size": st.st_size, "mtime": int(st.st_mtime), "head_sha": _sha(cfg.AREA_FILE, 1 << 20)}
@@ -175,12 +187,19 @@ class Logbook:
                 shutil.move(max(tl, key=os.path.getmtime), os.path.join(self.folder, "targets.csv"))
             except Exception as e:
                 print(f"  (could not move the target log: {e})")
-        note = ""
+        note, exclude = "", ""
         if ask_note:
             try:
                 note = input("\n  Note for the logbook (what happened / what to change, Enter to skip): ").strip()
             except (EOFError, KeyboardInterrupt):
                 note = ""
+            if self.meta.get("campaign"):
+                try:
+                    exclude = input("  Exclude from the dataset? (Enter = keep it; else type the REASON): ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    exclude = ""
+        status, reason = registry_status(self.kind, outcome, summary, exclude)
+        self.meta.update({"status": status, "status_reason": reason})
         self.meta.update({"end": time.strftime("%H:%M:%S"), "outcome": outcome, "note": note,
                           "report": summary})
         try:
@@ -208,5 +227,39 @@ class Logbook:
                 w.writerow(row)
         except Exception as e:
             print(f"  (could not update index.csv: {e})")
-        print(f"\nLogged as {self.date} {self.flight} -> {self.folder}")
+        try:
+            new = not os.path.exists(REGISTRY)
+            with open(REGISTRY, "a", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=REGISTRY_COLS)
+                if new:
+                    w.writeheader()
+                w.writerow({"date": self.date, "flight": self.flight, "drone": self.meta.get("drone", ""),
+                            "kind": self.kind, "start_mode": self.meta.get("start_mode", ""),
+                            "campaign": self.meta.get("campaign", ""), "folder": self.folder,
+                            "start": self.meta["start"], "end": self.meta["end"], "outcome": outcome,
+                            "faults": " | ".join(summary.get("faults", [])),
+                            "airborne_s": summary.get("airborne_s", ""), "battery": self.meta.get("battery", ""),
+                            "status": status, "reason": reason, "paper_id": ""})
+        except Exception as e:
+            print(f"  (could not update registry.csv: {e})")
+        print(f"\nLogged as {self.date} {self.flight} -> {self.folder}   [{status}{': ' + reason if reason else ''}]")
         sys.stdout = self._screen
+
+
+def registry_status(kind, outcome, summary, exclude=""):
+    """(status, reason) for the run registry. Pure: testable.
+    valid    = flew, landed normally, no watchdog fault, nobody excluded it
+    excluded = anything else, with the reason written down (never silently dropped)
+    ground   = props-off / ground modes (not flight data)"""
+    if kind.startswith("ground") or "-dry" in kind:
+        return "ground", ""
+    if exclude:
+        return "excluded", f"operator: {exclude}"
+    if outcome != "ok":
+        return "excluded", f"outcome: {outcome}"
+    faults = summary.get("faults") or []
+    if faults:
+        return "excluded", "fault: " + " | ".join(faults)
+    if not summary.get("airborne_s"):
+        return "excluded", "never airborne"
+    return "valid", ""

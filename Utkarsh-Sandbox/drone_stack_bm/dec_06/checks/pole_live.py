@@ -30,7 +30,7 @@ import pyzed.sl as sl
 from core import studio_config as cfg
 from core.fence import Fence
 from core.pole_detect import column_depths
-from core.zed_utils import handoff_start, open_camera, pose_to_map, wrap_deg
+from core.zed_utils import start_tracking, open_camera, pose_to_map, wrap_deg
 
 try:
     import cv2
@@ -84,7 +84,7 @@ def main():
     zed = open_camera()
     cam = zed.get_camera_information().camera_configuration.calibration_parameters.left_cam
     fx, cx, cy = float(cam.fx), float(cam.cx), float(cam.cy)
-    reader, _ = handoff_start(zed, cfg.AREA_FILE)
+    reader, _ = start_tracking(zed)
     reader.stop()
 
     os.makedirs("snapshots", exist_ok=True)
