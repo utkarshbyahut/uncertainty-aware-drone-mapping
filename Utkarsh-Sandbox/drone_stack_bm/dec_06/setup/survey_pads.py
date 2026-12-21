@@ -21,6 +21,9 @@ Props OFF, drone sitting on its pad in the jig, still. Motive running, rigid bod
                                            DA = A's ZED lens -> nearest pole face, DB = B's lens -> nearest
                                            face, W = pole thickness along the A-B line. Checks DA + W + DB
                                            against the mocap lens-to-lens distance; keeps the pole's y.
+  any:   ./run survey_pads --pad-from-repeat
+                                           move THIS drone's pad constant to the mean of its --repeat rounds
+                                           (the jig's own placement; the studio frame itself is not changed)
   any:   ./run survey_pads --show          print what is surveyed
   any:   ./run survey_pads --repeat        drone on its pad: how far is it from its pad constant?
                                            (placement repeatability of the jig - run it a few times;
@@ -343,6 +346,48 @@ def cmd_pole_tape(da, db, w):
     print(f"Copy to the other drone:  scp {cfg.FENCE_FILE_PAD} jetson@{other}:{cfg.MAP_DIR}/")
 
 
+def mean_offset(rows):
+    """Mean (dx, dy, dyaw) of --repeat rows. Pure: testable."""
+    n = len(rows)
+    dx = sum(r[0] for r in rows) / n
+    dy = sum(r[1] for r in rows) / n
+    dyaw = math.degrees(math.atan2(sum(math.sin(math.radians(r[2])) for r in rows) / n,
+                                   sum(math.cos(math.radians(r[2])) for r in rows) / n))
+    return dx, dy, dyaw
+
+
+def cmd_pad_from_repeat():
+    pad = getattr(cfg, "PAD", "pad") or "pad"
+    log = os.path.join(cfg.MAP_DIR, f"pad_repeat_{cfg.DRONE_NAME}.csv")
+    try:
+        lines = [l.strip().split(",") for l in open(log)][1:]
+    except OSError:
+        sys.exit(f"No {log}: run --repeat a few times first.")
+    rows = [(float(l[2]), float(l[3]), float(l[4])) for l in lines if len(l) >= 5 and l[1] == pad]
+    if len(rows) < 3:
+        sys.exit(f"Only {len(rows)} --repeat rounds for {pad}: do at least 3 (4 is better).")
+    dx, dy, dyaw = mean_offset(rows)
+    spread_xy = max(math.hypot(r[0] - dx, r[1] - dy) for r in rows)
+    spread_yaw = max(abs(sf.wrap_deg(r[2] - dyaw)) for r in rows)
+    print(f"{len(rows)} rounds on {pad}: mean offset dx {dx * 100:+.2f} cm, dy {dy * 100:+.2f} cm, heading {dyaw:+.2f} deg")
+    print(f"  jig repeatability (max from the mean): {spread_xy * 100:.2f} cm, {spread_yaw:.2f} deg")
+    fz = json.load(open(cfg.FENCE_FILE_PAD))
+    entry = fz["pad"] if pad in ("pad", "pad_a") else fz["pads"][pad]
+    old = {k: entry[k] for k in ("x", "y", "yaw")}
+    entry["x"] += dx
+    entry["y"] += dy
+    entry["yaw"] = sf.wrap_deg(entry["yaw"] + dyaw)
+    entry["from_repeat"] = {"rounds": len(rows), "dx": dx, "dy": dy, "dyaw": dyaw, "spread_m": spread_xy,
+                            "spread_deg": spread_yaw, "before": old, "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+    print(f"  {pad}: ({old['x']:+.4f}, {old['y']:+.4f}, {old['yaw']:+.2f}) -> "
+          f"({entry['x']:+.4f}, {entry['y']:+.4f}, {entry['yaw']:+.2f})")
+    write(cfg.FENCE_FILE_PAD, fz)
+    os.replace(log, log.replace(".csv", time.strftime("_applied_%Y%m%d_%H%M%S.csv")))
+    print("  (repeat rounds archived; new --repeat rounds now measure against the updated constant)")
+    other = "droneb.local" if cfg.DRONE_NAME == "jetson" else "jetson.local"
+    print(f"Copy to the other drone:  scp {cfg.FENCE_FILE_PAD} jetson@{other}:{cfg.MAP_DIR}/")
+
+
 def cmd_show():
     fr = sf.load_frame()
     print(f"frame ({cfg.FRAME_FILE}): " + (f"theta {fr['theta_deg']:+.3f} deg, t {fr['t_m']}, "
@@ -369,6 +414,7 @@ def main():
     ap.add_argument("--repeat", action="store_true", help="placement vs the pad constant (jig repeatability)")
     ap.add_argument("--pole", action="store_true", help="record one nose-against-pole-face sample")
     ap.add_argument("--pole-solve", action="store_true", help="pole centre from the samples -> fence file")
+    ap.add_argument("--pad-from-repeat", action="store_true", help="pad constant = mean jig placement")
     ap.add_argument("--pole-tape", nargs=3, type=float, metavar=("DA", "DB", "W"),
                     help="pole centre from a tape measure, metres")
     a = ap.parse_args()
@@ -382,6 +428,8 @@ def main():
         cmd_pole()
     elif a.pole_solve:
         cmd_pole_solve()
+    elif a.pad_from_repeat:
+        cmd_pad_from_repeat()
     elif a.pole_tape:
         cmd_pole_tape(*a.pole_tape)
     elif a.pad == "pad_a":
