@@ -233,6 +233,21 @@ if _fr is not None and os.path.exists(_cfg.FENCE_FILE_PAD):
     except Exception as e:
         check("studio fence loads (pad-start mode)", False, str(e)[:120])
 
+# ---------------------------------------------------------------- software stack (both drones identical)
+print("\nSoftware stack")
+try:
+    from core.zed_utils import software_versions as _sv
+    _v = _sv()
+    _exp = getattr(_cfg, "EXPECTED_ZED_SDK", None)
+    check(f"ZED SDK is {_exp} (same on both drones)", _exp is None or str(_v.get("zed_sdk")) == _exp,
+          f"this drone: {_v.get('zed_sdk')}")
+    print(f"          numpy {_v.get('numpy')}, scipy {_v.get('scipy')}, cv2 {_v.get('cv2')}, pyzed {_v.get('pyzed')}, "
+          f"mavsdk {_v.get('mavsdk')}, python {_v.get('python')}")
+    print(f"          {_v.get('l4t')}")
+    print("          (compare these lines between A and B: they should be identical)")
+except Exception as e:
+    check("software versions readable (pyzed, numpy, scipy, cv2)", False, f"{type(e).__name__}: {e}"[:120])
+
 # ---------------------------------------------------------------- phase 1: C++ safety monitor
 print("\nPhase 1: C++ safety monitor")
 mon = os.path.join(HERE, "cpp", "build", "safety_monitor")

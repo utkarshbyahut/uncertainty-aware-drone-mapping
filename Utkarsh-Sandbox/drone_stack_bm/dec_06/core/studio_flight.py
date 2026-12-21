@@ -43,6 +43,8 @@ MOCAP_COLS = ["t_unix", "mc_x", "mc_y", "mc_z", "mc_qx", "mc_qy", "mc_qz", "mc_q
 #   mc_s* = the same mocap pose in the STUDIO frame (studio_frame.json + mocap_body_<host>.json):
 #           the referee, directly comparable with x, y, z, yaw in pad-start flights. Blank if not surveyed.
 #           In --start map flights x, y, z are in the MAP frame instead (convert before comparing).
+RUNTIME_INFO = {}   # PX4 version etc., read by the logbook (meta.json "stack")
+
 EXTRA_COLS = ["cov_xx", "cov_yy", "cov_xy", "cov_zz", "cov_yaw", "mc_sx", "mc_sy", "mc_sz", "mc_syaw",
               "start_mode"]
 
@@ -479,6 +481,13 @@ class StudioDrone:
             self.offboard = Offboard(self.drone)
             self.telemetry = Telemetry(self.drone)
             self.action = Action(self.drone)
+            try:
+                from mavsdk.plugins.info import Info
+                fv = Info(self.drone).get_version()
+                RUNTIME_INFO["px4"] = f"{fv.flight_sw_major}.{fv.flight_sw_minor}.{fv.flight_sw_patch}"
+                RUNTIME_INFO["px4_git"] = getattr(fv, "flight_sw_git_hash", None)
+            except Exception as e:
+                RUNTIME_INFO["px4"] = f"unknown ({type(e).__name__})"
 
         self.running = True
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -498,6 +507,13 @@ class StudioDrone:
         print(f"Start mode: {cfg.START_MODE} ({'map-free, from the surveyed pad constant' if cfg.START_MODE == 'pad' else 'map relocalization (frozen baseline)'})"
               f"; fence {os.path.basename(cfg.FENCE_FILE)}; referee frame "
               f"{'OK' if self._sframe and self._sbody else 'NOT SURVEYED (mc_s* blank)'}")
+        try:
+            from core.zed_utils import CAMERA_INFO, software_versions
+            sv = software_versions()
+            print(f"Stack: ZED SDK {sv.get('zed_sdk')} (camera SN {CAMERA_INFO.get('serial')}, FW {CAMERA_INFO.get('camera_fw')}), "
+                  f"numpy {sv.get('numpy')}, PX4 {RUNTIME_INFO.get('px4', '-')}")
+        except Exception:
+            pass
         print(f"Connected. Tracking {self.fps:.0f} fps, pose x={self.pose[0]:+.2f} y={self.pose[1]:+.2f} "
               f"yaw={self.pose[3]:+.1f}. Log: {self.log_path}")
 

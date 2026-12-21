@@ -43,6 +43,8 @@ TRACKING_MODE = None  # e.g. "GEN_1", "GEN_3"
 # Dec 21: A's VIO scale came out -7.4 % vs mocap (Dec 10 map: -2 %) and its depth reads short -> testing OFF.
 # Per run: ZED_SELF_CALIB=0 ./fly.sh ...   Fix ONE value for both drones before the campaign.
 ZED_SELF_CALIB = os.environ.get("ZED_SELF_CALIB", "1") != "0"
+# Both drones must run the same stack (Dec 21: A was on SDK 5.4.0, B on 5.4.1). stack_check fails on a mismatch.
+EXPECTED_ZED_SDK = "5.4.1"
 
 # Spatial-memory status names that count as "relocalized into the saved map".
 # reloc_check.py prints the raw names your SDK reports - confirm in Step 2 and

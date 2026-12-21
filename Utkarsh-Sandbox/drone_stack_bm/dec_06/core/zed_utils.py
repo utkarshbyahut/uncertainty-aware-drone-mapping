@@ -48,6 +48,36 @@ def check_area_file(path):
     return True, f"{path} looks complete (MCAP, {size / 1e6:.1f} MB)"
 
 
+CAMERA_INFO = {}   # filled by open_camera(): logged in every flight's meta.json (software/hardware stack)
+
+
+def software_versions():
+    """Versions of everything in the pose path, for the logbook and stack_check."""
+    import platform
+    v = {"python": platform.python_version()}
+    try:
+        v["zed_sdk"] = str(sl.Camera.get_sdk_version())
+    except Exception:
+        v["zed_sdk"] = None
+    for mod in ("numpy", "scipy", "cv2", "mavsdk", "pyzed"):
+        try:
+            m = __import__(mod)
+            v[mod] = getattr(m, "__version__", None)
+        except Exception:
+            v[mod] = None
+    if v.get("pyzed") is None:
+        try:
+            from importlib.metadata import version
+            v["pyzed"] = version("pyzed")
+        except Exception:
+            pass
+    try:
+        v["l4t"] = open("/etc/nv_tegra_release").readline().strip()[:60]
+    except Exception:
+        v["l4t"] = None
+    return v
+
+
 def open_camera():
     zed = sl.Camera()
     init = sl.InitParameters()
@@ -61,7 +91,17 @@ def open_camera():
     if err != sl.ERROR_CODE.SUCCESS:
         raise RuntimeError(f"Failed to open ZED 2i: {err}")
     try:
+        info = zed.get_camera_information()
+        CAMERA_INFO.update({"serial": int(info.serial_number),
+                            "camera_fw": int(info.camera_configuration.firmware_version),
+                            "sensors_fw": int(info.sensors_configuration.firmware_version),
+                            "model": str(info.camera_model), "self_calib": bool(cfg.ZED_SELF_CALIB)})
+    except Exception as e:
+        CAMERA_INFO["error"] = str(e)[:80]
+    try:
         cal = zed.get_camera_information().camera_configuration.calibration_parameters
+        CAMERA_INFO.update({"baseline_mm": round(cal.get_camera_baseline() * 1000, 3),
+                            "fx_px": round(float(cal.left_cam.fx), 2)})
         print(f"ZED self-calibration {'ON' if cfg.ZED_SELF_CALIB else 'OFF (factory calibration)'}: "
               f"baseline {cal.get_camera_baseline() * 1000:.2f} mm, fx {cal.left_cam.fx:.1f} px")
     except Exception:

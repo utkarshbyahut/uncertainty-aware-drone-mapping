@@ -202,6 +202,18 @@ class Logbook:
         self.meta.update({"status": status, "status_reason": reason})
         self.meta.update({"end": time.strftime("%H:%M:%S"), "outcome": outcome, "note": note,
                           "report": summary})
+        try:      # software / hardware stack actually used in this run (versions, camera, PX4)
+            from core.zed_utils import CAMERA_INFO, software_versions
+            stack = software_versions()
+            stack["camera"] = dict(CAMERA_INFO)
+            try:
+                from core.studio_flight import RUNTIME_INFO
+                stack.update(RUNTIME_INFO)
+            except Exception:
+                pass
+            self.meta["stack"] = stack
+        except Exception as e:
+            self.meta["stack"] = {"error": str(e)[:80]}
         try:
             with open(os.path.join(self.folder, "meta.json"), "w") as fh:
                 json.dump(self.meta, fh, indent=2, default=str)
