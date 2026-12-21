@@ -426,6 +426,7 @@ class StudioDrone:
         self._t0 = time.time()
         self.mc = None                # OptiTrack reader (ground truth only, started in connect())
         self._cov = None              # latest ZED pose covariance (studio axes), see EXTRA_COLS
+        self._planner_seeded = False  # planner starts at (0,0,0) until the first pose: seed it there
         self._cov_api = True
         from core import studio_frame as _sf
         self._sf = _sf
@@ -592,6 +593,9 @@ class StudioDrone:
                             self._set_fault(f"JUMP {d:.2f} m in one frame (false match?)", (x, y, z), yaw_deg)
                     prev, prev_t = (x, y, z), now
                     self.pose = (x, y, z, yaw_deg)
+                    if not self._planner_seeded:   # else the first ~3 s aim at (0,0) = pad A (clamped on B)
+                        self.planner.reset((x, y, z), yaw_deg)
+                        self._planner_seeded = True
                     if self._cov_api:
                         try:   # ZED frame (z up, y left) -> studio axes: y and z flip, so xy flips sign
                             cz = zpose.pose_covariance
