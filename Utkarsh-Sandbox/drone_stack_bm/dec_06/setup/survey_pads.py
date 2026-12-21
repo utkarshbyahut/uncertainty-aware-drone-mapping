@@ -31,8 +31,13 @@ cfg.set_start_mode("pad")
 from core import studio_frame as sf
 
 AVG_S = 3.0
-STILL_POS_M = 0.003       # max spread of the mocap position while averaging
-STILL_YAW_DEG = 0.3
+# Stillness = no DRIFT between the first and second half of the window, and low scatter (std).
+# Not the max spread: single-frame marker noise on a small rigid body reaches ~0.5 deg / 3-4 mm
+# peak even when nothing moves, and averaging hundreds of frames removes it.
+STILL_DRIFT_M = 0.002     # first-half vs second-half mean position
+STILL_DRIFT_DEG = 0.2     # ... and heading
+STILL_STD_M = 0.002       # per-frame scatter
+STILL_STD_DEG = 0.3
 
 
 def collect(seconds=AVG_S):
@@ -68,12 +73,26 @@ def collect(seconds=AVG_S):
                                   sum(math.cos(math.radians(v["yaw_deg"])) for v in rows)))
     spread = max(math.dist((x, y, z), (v["x"], v["y"], v["z"])) for v in rows)
     yspread = max(abs(sf.wrap_deg(v["yaw_deg"] - yaw)) for v in rows)
+    std = math.sqrt(sum(math.dist((x, y, z), (v["x"], v["y"], v["z"])) ** 2 for v in rows) / n)
+    ystd = math.sqrt(sum(sf.wrap_deg(v["yaw_deg"] - yaw) ** 2 for v in rows) / n)
+    h = n // 2
+    def _mean(rs):
+        return (sum(v["x"] for v in rs) / len(rs), sum(v["y"] for v in rs) / len(rs), sum(v["z"] for v in rs) / len(rs),
+                math.degrees(math.atan2(sum(math.sin(math.radians(v["yaw_deg"])) for v in rs),
+                                        sum(math.cos(math.radians(v["yaw_deg"])) for v in rs))))
+    m1, m2 = _mean(rows[:h]), _mean(rows[h:])
+    drift = math.dist(m1[:3], m2[:3])
+    ydrift = abs(sf.wrap_deg(m2[3] - m1[3]))
     err = sum(v["err_mm"] for v in rows) / n
-    print(f"  mocap: {n} frames, rigid body {cfg.MOCAP_RB_ID} at x={x:+.4f} y={y:+.4f} z={z:+.4f} yaw={yaw:+.2f} "
-          f"(spread {spread * 1000:.1f} mm / {yspread:.2f} deg, marker error {err:.2f} mm)")
-    if spread > STILL_POS_M or yspread > STILL_YAW_DEG:
-        sys.exit("Not still enough - let it settle (nobody touching it) and retry.")
-    return (x, y, z, yaw), {"n": n, "spread_m": spread, "yaw_spread_deg": yspread, "marker_err_mm": err}
+    print(f"  mocap: {n} frames, rigid body {cfg.MOCAP_RB_ID} at x={x:+.4f} y={y:+.4f} z={z:+.4f} yaw={yaw:+.2f}\n"
+          f"         scatter (std) {std * 1000:.1f} mm / {ystd:.2f} deg, drift {drift * 1000:.1f} mm / {ydrift:.2f} deg, "
+          f"peak {spread * 1000:.1f} mm / {yspread:.2f} deg, marker error {err:.2f} mm")
+    if drift > STILL_DRIFT_M or ydrift > STILL_DRIFT_DEG:
+        sys.exit("The drone moved while averaging (drift) - let it settle, nobody touching it, and retry.")
+    if std > STILL_STD_M or ystd > STILL_STD_DEG:
+        sys.exit("Mocap too noisy on this rigid body (scatter) - check markers / camera view in Motive, retry.")
+    return (x, y, z, yaw), {"n": n, "spread_m": spread, "yaw_spread_deg": yspread, "std_m": std,
+                            "yaw_std_deg": ystd, "drift_m": drift, "yaw_drift_deg": ydrift, "marker_err_mm": err}
 
 
 def backup(path):
