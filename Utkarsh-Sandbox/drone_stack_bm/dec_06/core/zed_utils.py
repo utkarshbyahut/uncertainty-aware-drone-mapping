@@ -119,6 +119,11 @@ def enable_tracking(zed, area_file=None, initial_transform=None, area_memory=Tru
     tp = sl.PositionalTrackingParameters()
     tp.set_gravity_as_origin = (initial_transform is None) if gravity is None else bool(gravity)
     tp.enable_area_memory = area_memory
+    try:
+        tp.enable_imu_fusion = bool(cfg.ZED_IMU_FUSION)
+    except Exception:
+        print("  (this SDK has no enable_imu_fusion switch)")
+    CAMERA_INFO["imu_fusion"] = bool(cfg.ZED_IMU_FUSION)
     if initial_transform is not None:
         tp.set_initial_world_transform(initial_transform)
     if cfg.TRACKING_MODE:
@@ -139,7 +144,8 @@ def enable_tracking(zed, area_file=None, initial_transform=None, area_memory=Tru
     what = ("loading " + area_file if area_file else
             "starting from a given pose (pad start)" if initial_transform is not None and gravity else
             "starting from a given pose (handoff)" if initial_transform is not None else "new map")
-    print(f"Tracking: mode={mode}, area memory {'on' if area_memory else 'off'}, {what}")
+    print(f"Tracking: mode={mode}, area memory {'on' if area_memory else 'off'}, "
+          f"IMU fusion {'ON' if cfg.ZED_IMU_FUSION else 'OFF (images only)'}, {what}")
 
 
 def zed_rpy(pose):
