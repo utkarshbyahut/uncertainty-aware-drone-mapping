@@ -248,6 +248,36 @@ try:
 except Exception as e:
     check("software versions readable (pyzed, numpy, scipy, cv2)", False, f"{type(e).__name__}: {e}"[:120])
 
+# ---------------------------------------------------------------- ZED calibration file
+print("\nZED calibration")
+try:
+    from core.zed_utils import calib_file_info as _cfi
+    _sn = None
+    for _f in sorted(os.listdir(_cfg.ZED_FACTORY_DIR)):
+        m = re.match(r"SN(\d+)\.conf$", _f)
+        if m:
+            _sn = int(m.group(1))
+    if _sn is None:
+        check("factory calibration file present", False, f"none in {_cfg.ZED_FACTORY_DIR}")
+    else:
+        _fac = _cfi(_sn, "factory")
+        check(f"factory calibration file SN{_sn}.conf", _fac["exists"],
+              f"CV_HD {_fac.get('cv_hd')}, sha {_fac.get('sha8')}")
+        _ci = _cfi(_sn)
+        if _ci["mode"] == "corrected":
+            _fix = _ci.get("fix") or {}
+            check("corrected calibration file present (ZED_CALIB=corrected)", _ci["exists"],
+                  f"{_ci['path']}" if not _ci["exists"] else
+                  f"CV_HD {_ci.get('cv_hd')} (factory {_fac.get('cv_hd')}), sha {_ci.get('sha8')}")
+            if _ci["exists"]:
+                check("corrected file was made from THIS factory file",
+                      _fix.get("factory_sha8") == _fac.get("sha8"),
+                      f"record says {_fix.get('factory_sha8')}, factory now {_fac.get('sha8')}")
+        else:
+            check(f"calibration in use: {_ci['mode']}", _ci["exists"], _ci["path"])
+except Exception as e:
+    check("ZED calibration files readable", False, f"{type(e).__name__}: {e}"[:120])
+
 # ---------------------------------------------------------------- phase 1: C++ safety monitor
 print("\nPhase 1: C++ safety monitor")
 mon = os.path.join(HERE, "cpp", "build", "safety_monitor")

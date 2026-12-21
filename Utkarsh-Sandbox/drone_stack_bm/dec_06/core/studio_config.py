@@ -48,6 +48,12 @@ ZED_SELF_CALIB = os.environ.get("ZED_SELF_CALIB", "1") != "0"
 ZED_IMU_FUSION = os.environ.get("ZED_IMU_FUSION", "1") != "0"
 # Both drones must run the same stack (Dec 21: A was on SDK 5.4.0, B on 5.4.1). stack_check fails on a mismatch.
 EXPECTED_ZED_SDK = "5.4.1"
+# Which ZED calibration file the camera opens with (set per drone in drones/<host>.py; env ZED_CALIB overrides):
+#   "factory"   = /usr/local/zed/settings/SN<serial>.conf as downloaded from Stereolabs
+#   "corrected" = <data>/zed_settings/SN<serial>.conf, written by ./run zed_calib_fix (factory file untouched)
+# Dec 21: A's stereo convergence (CV) had drifted ~1.35 mrad -> depth and VIO ~5 % short (stereo_probe).
+ZED_CALIB = "factory"
+ZED_FACTORY_DIR = "/usr/local/zed/settings"
 
 # Spatial-memory status names that count as "relocalized into the saved map".
 # reloc_check.py prints the raw names your SDK reports - confirm in Step 2 and
@@ -167,6 +173,8 @@ if os.path.exists(DRONE_FILE):
     globals().update({_k: _v for _k, _v in vars(_mod).items() if _k.isupper()})
 else:
     DRONE_FILE = None
+ZED_CALIB = os.environ.get("ZED_CALIB", ZED_CALIB)
+ZED_CALIB_DIR = os.path.join(DATA_DIR, "zed_settings")     # corrected calibration copies (not in git)
 
 # ---------------- Start mode (Dec 20: map-free paper flights) ----------------
 # "pad": NO map. Tracking starts from the surveyed pose of this drone's pad (a constant in

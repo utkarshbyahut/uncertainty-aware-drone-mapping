@@ -9,6 +9,7 @@
 """
 import csv
 import math
+import os
 import threading
 import time
 
@@ -51,6 +52,52 @@ def check_area_file(path):
 CAMERA_INFO = {}   # filled by open_camera(): logged in every flight's meta.json (software/hardware stack)
 
 
+def read_zed_conf(path):
+    """{section: {key: value-string}} of a ZED SN<serial>.conf (INI layout)."""
+    out, sec = {}, None
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("[") and line.endswith("]"):
+                sec = out.setdefault(line[1:-1], {})
+            elif "=" in line and sec is not None:
+                k, v = line.split("=", 1)
+                sec[k.strip()] = v.strip()
+    return out
+
+
+def calib_file_info(serial, mode=None):
+    """Which calibration file this camera will open with, and its stereo convergence.
+    Returns dict(mode, dir, path, exists, cv_hd, sha8, fix) - fix = the zed_calib_fix record, if any."""
+    import hashlib
+    import json
+    mode = mode or cfg.ZED_CALIB
+    d = cfg.ZED_CALIB_DIR if mode == "corrected" else cfg.ZED_FACTORY_DIR
+    path = os.path.join(d, f"SN{int(serial)}.conf")
+    info = {"mode": mode, "dir": d, "path": path, "exists": os.path.exists(path)}
+    if info["exists"]:
+        info["sha8"] = hashlib.sha256(open(path, "rb").read()).hexdigest()[:8]
+        try:
+            info["cv_hd"] = float(read_zed_conf(path).get("STEREO", {}).get("CV_HD"))
+        except Exception:
+            info["cv_hd"] = None
+        fx = path[:-5] + ".fix.json"
+        if mode == "corrected" and os.path.exists(fx):
+            try:
+                info["fix"] = json.load(open(fx))
+            except Exception:
+                info["fix"] = None
+    return info
+
+
+def first_camera_serial():
+    try:
+        devs = sl.Camera.get_device_list()
+        return int(devs[0].serial_number) if devs else None
+    except Exception:
+        return None
+
+
 def software_versions():
     """Versions of everything in the pose path, for the logbook and stack_check."""
     import platform
@@ -87,6 +134,15 @@ def open_camera():
     init.coordinate_system = sl.COORDINATE_SYSTEM.RIGHT_HANDED_Z_UP_X_FWD
     init.depth_mode = sl.DEPTH_MODE.NEURAL_LIGHT
     init.camera_disable_self_calib = not cfg.ZED_SELF_CALIB
+    serial = first_camera_serial()
+    cal_info = calib_file_info(serial) if serial else {"mode": cfg.ZED_CALIB, "exists": None}
+    if cfg.ZED_CALIB == "corrected":
+        if not cal_info.get("exists"):
+            raise RuntimeError(f"ZED_CALIB=corrected but {cal_info.get('path')} is missing "
+                               "(./run zed_calib_fix), refusing to fall back to the factory file")
+        init.optional_settings_path = cal_info["dir"].rstrip("/") + "/"
+    elif cfg.ZED_CALIB != "factory":
+        raise RuntimeError(f"ZED_CALIB must be 'factory' or 'corrected', not {cfg.ZED_CALIB!r}")
     err = zed.open(init)
     if err != sl.ERROR_CODE.SUCCESS:
         raise RuntimeError(f"Failed to open ZED 2i: {err}")
@@ -95,17 +151,23 @@ def open_camera():
         CAMERA_INFO.update({"serial": int(info.serial_number),
                             "camera_fw": int(info.camera_configuration.firmware_version),
                             "sensors_fw": int(info.sensors_configuration.firmware_version),
-                            "model": str(info.camera_model), "self_calib": bool(cfg.ZED_SELF_CALIB)})
+                            "model": str(info.camera_model), "self_calib": bool(cfg.ZED_SELF_CALIB),
+                            "calib": cal_info.get("mode"), "calib_sha8": cal_info.get("sha8"),
+                            "calib_cv_hd": cal_info.get("cv_hd")})
     except Exception as e:
         CAMERA_INFO["error"] = str(e)[:80]
     try:
         cal = zed.get_camera_information().camera_configuration.calibration_parameters
         CAMERA_INFO.update({"baseline_mm": round(cal.get_camera_baseline() * 1000, 3),
                             "fx_px": round(float(cal.left_cam.fx), 2)})
-        print(f"ZED self-calibration {'ON' if cfg.ZED_SELF_CALIB else 'OFF (factory calibration)'}: "
+        print(f"ZED self-calibration {'ON' if cfg.ZED_SELF_CALIB else 'OFF'}: "
               f"baseline {cal.get_camera_baseline() * 1000:.2f} mm, fx {cal.left_cam.fx:.1f} px")
     except Exception:
         print(f"ZED self-calibration {'ON' if cfg.ZED_SELF_CALIB else 'OFF (factory calibration)'}")
+    cv = cal_info.get("cv_hd")
+    print(f"ZED calibration file: {cal_info.get('mode', '?').upper()} "
+          f"({cal_info.get('path', '?')}, CV_HD {cv:.6f}, sha {cal_info.get('sha8')})" if cv is not None else
+          f"ZED calibration file: {cal_info.get('mode', '?').upper()} ({cal_info.get('path', '?')})")
     return zed
 
 

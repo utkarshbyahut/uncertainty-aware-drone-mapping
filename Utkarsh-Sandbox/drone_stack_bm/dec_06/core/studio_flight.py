@@ -510,7 +510,8 @@ class StudioDrone:
         try:
             from core.zed_utils import CAMERA_INFO, software_versions
             sv = software_versions()
-            print(f"Stack: ZED SDK {sv.get('zed_sdk')} (camera SN {CAMERA_INFO.get('serial')}, FW {CAMERA_INFO.get('camera_fw')}), "
+            print(f"Stack: ZED SDK {sv.get('zed_sdk')} (camera SN {CAMERA_INFO.get('serial')}, FW {CAMERA_INFO.get('camera_fw')}, "
+                  f"calib {CAMERA_INFO.get('calib')} CV_HD {CAMERA_INFO.get('calib_cv_hd')}), "
                   f"numpy {sv.get('numpy')}, PX4 {RUNTIME_INFO.get('px4', '-')}")
         except Exception:
             pass
