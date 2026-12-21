@@ -10,6 +10,12 @@ Props OFF, drone sitting on its pad in the jig, still. Motive running, rigid bod
                                            map fence with A's map calibration; pad_a = 0,0,0,0)
   on B:  ./run survey_pads pad_b           B on pad B: adds pads.pad_b   (copy studio_frame.json and
                                            studio_fence_mocap.json from A to B first - see the printout)
+  any:   ./run survey_pads --pole          drone held with its NOSE square against one pole face, still:
+                                           records one sample (do the face toward pad A AND the face toward
+                                           pad B; all 4 faces is better). Any tracked drone works.
+  any:   ./run survey_pads --pole-solve    pole centre = mean of the samples (opposite faces cancel the
+                                           unknown nose-to-lens distance) -> writes "pole" into
+                                           studio_fence_mocap.json; then scp the file to the other drone
   any:   ./run survey_pads --show          print what is surveyed
   any:   ./run survey_pads --repeat        drone on its pad: how far is it from its pad constant?
                                            (placement repeatability of the jig - run it a few times;
@@ -230,6 +236,71 @@ def cmd_repeat():
     print(f"  appended to {log}")
 
 
+POLE_SAMPLES = os.path.join(cfg.MAP_DIR, "pole_samples.json")
+
+
+def cmd_pole():
+    frame, body = sf.load_frame(), sf.load_body()
+    if frame is None or body is None:
+        sys.exit("Need studio_frame.json and this drone's nose offset first.")
+    print("Drone held still with its nose square against a pole face. Averaging mocap ...")
+    pm, stats = collect(2.0)
+    s = sf.motive_to_studio(frame, body, *pm)
+    try:
+        samples = json.load(open(POLE_SAMPLES))
+    except (OSError, ValueError):
+        samples = []
+    samples.append({"x": s[0], "y": s[1], "z": s[2], "yaw": s[3], "by": cfg.DRONE_NAME,
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S")})
+    with open(POLE_SAMPLES, "w") as fh:
+        json.dump(samples, fh, indent=2)
+    print(f"Sample {len(samples)}: lens at x={s[0]:+.3f} y={s[1]:+.3f}, facing {s[3]:+.1f} deg  -> {POLE_SAMPLES}")
+    print("Do the opposite face next (then --pole-solve). Start over: delete that file.")
+
+
+def solve_pole(samples):
+    """Pole centre from nose-against-face samples. Pure: testable. Returns (cx, cy, reach_m, balance)."""
+    n = len(samples)
+    cx = sum(p["x"] for p in samples) / n
+    cy = sum(p["y"] for p in samples) / n
+    ux = sum(math.cos(math.radians(p["yaw"])) for p in samples) / n
+    uy = sum(math.sin(math.radians(p["yaw"])) for p in samples) / n
+    # each lens sits at centre - reach * heading: the mean is biased by reach * mean heading.
+    # reach (lens -> pole centre along the nose) from the spread of the samples:
+    reach = sum((cx - p["x"]) * math.cos(math.radians(p["yaw"])) + (cy - p["y"]) * math.sin(math.radians(p["yaw"]))
+                for p in samples) / n
+    reach = reach / max(1e-6, 1.0 - (ux * ux + uy * uy))
+    return cx + reach * ux, cy + reach * uy, reach, math.hypot(ux, uy)
+
+
+def cmd_pole_solve():
+    try:
+        samples = json.load(open(POLE_SAMPLES))
+    except (OSError, ValueError):
+        sys.exit("No pole samples yet (./run survey_pads --pole).")
+    if len(samples) < 2:
+        sys.exit("Need at least 2 samples, on opposite faces.")
+    cx, cy, reach, bal = solve_pole(samples)
+    if bal > 0.5:
+        sys.exit(f"Samples are not around the pole (headings too one-sided, balance {bal:.2f}): add the opposite face.")
+    if not 0.1 < reach < 0.6:
+        sys.exit(f"Implausible lens-to-centre distance {reach:.2f} m - check the samples in {POLE_SAMPLES}.")
+    for p in samples:
+        r = math.hypot(cx - p["x"], cy - p["y"])
+        print(f"  sample {p['x']:+.3f},{p['y']:+.3f} facing {p['yaw']:+.1f}: {r:.3f} m from the centre")
+    fz = json.load(open(cfg.FENCE_FILE_PAD))
+    old = fz["pole"]
+    print(f"\nPole centre: ({cx:+.3f}, {cy:+.3f})  (was ({old[0]:+.3f}, {old[1]:+.3f}) from the map: "
+          f"moved {math.hypot(cx - old[0], cy - old[1]) * 100:.0f} cm), lens-to-centre {reach:.3f} m")
+    fz["pole_from_map"] = old
+    fz["pole"] = [round(cx, 4), round(cy, 4)]
+    fz["pole_surveyed"] = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "samples": len(samples),
+                           "reach_m": reach, "balance": bal}
+    write(cfg.FENCE_FILE_PAD, fz)
+    other = "droneb.local" if cfg.DRONE_NAME == "jetson" else "jetson.local"
+    print(f"Copy to the other drone:  scp {cfg.FENCE_FILE_PAD} jetson@{other}:{cfg.MAP_DIR}/")
+
+
 def cmd_show():
     fr = sf.load_frame()
     print(f"frame ({cfg.FRAME_FILE}): " + (f"theta {fr['theta_deg']:+.3f} deg, t {fr['t_m']}, "
@@ -254,6 +325,8 @@ def main():
     ap.add_argument("--body", action="store_true", help="write this drone's nose offset file")
     ap.add_argument("--show", action="store_true")
     ap.add_argument("--repeat", action="store_true", help="placement vs the pad constant (jig repeatability)")
+    ap.add_argument("--pole", action="store_true", help="record one nose-against-pole-face sample")
+    ap.add_argument("--pole-solve", action="store_true", help="pole centre from the samples -> fence file")
     a = ap.parse_args()
     if a.body:
         cmd_body()
@@ -261,6 +334,10 @@ def main():
         cmd_show()
     elif a.repeat:
         cmd_repeat()
+    elif a.pole:
+        cmd_pole()
+    elif a.pole_solve:
+        cmd_pole_solve()
     elif a.pad == "pad_a":
         cmd_pad_a()
     elif a.pad:
