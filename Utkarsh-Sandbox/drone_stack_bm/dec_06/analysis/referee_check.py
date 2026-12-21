@@ -29,6 +29,7 @@ from core import studio_config as cfg
 
 PATH_STEP_S = 0.2       # distance flown is measured on the mocap path resampled at this period
 K95_2D = 2.4477         # sqrt(chi2_2(0.95))
+MISSOLVE_DEG = 20.0     # |VIO yaw - mocap yaw| beyond this = Motive mis-solved the rigid body: not a referee
 
 
 def wrap(a):
@@ -60,9 +61,9 @@ def analyse(folder):
     modes = {r.get("start_mode") for r in rows}
     if "map" in modes:
         return {"folder": folder, "skip": "map-start flight: VIO is in the map frame (not comparable here)"}
-    out, ground, air = [], [], []
+    out, ground, air, _vio = [], [], [], []
     d, last_p, last_t = 0.0, None, None
-    n_air = n_air_ref = 0
+    n_air = n_air_ref = n_missolve = 0
     for r in rows:
         t = _f(r["t"])
         flying = r.get("flying") == "1"
@@ -70,7 +71,10 @@ def analyse(folder):
         mx, my, mz, myaw = (_f(r[k]) for k in ("mc_sx", "mc_sy", "mc_sz", "mc_syaw"))
         if flying:
             n_air += 1
-        if None in (t, x, y, z, yaw) or None in (mx, my, mz, myaw):
+        if None in (t, x, y, z, yaw) or None in (mx, my, mz, myaw) or r.get("mc_ok") == "0":
+            continue
+        if abs(wrap(yaw - myaw)) > MISSOLVE_DEG:
+            n_missolve += 1
             continue
         if flying:
             n_air_ref += 1
@@ -85,9 +89,12 @@ def analyse(folder):
              "e_z": z - mz, "e_yaw_deg": wrap(yaw - myaw), "sigma_xy_m": sig, "mc_age_ms": _f(r.get("mc_age_ms"))}
         out.append(e)
         (air if flying else ground).append(e)
-    res = {"folder": folder, "rows": len(rows), "air_rows": n_air,
+        if flying:
+            _vio.append((x, y, mx, my))
+    res = {"folder": folder, "rows": len(rows), "air_rows": n_air, "missolve": n_missolve,
            "ref_share": (n_air_ref / n_air) if n_air else float("nan")}
-    pre = [e for e in ground if not air or e["t"] < air[0]["t"]][-30:]       # last ~1 s on the pad
+    first_air = next((_f(r["t"]) for r in rows if r.get("flying") == "1"), None)
+    pre = [e for e in ground if first_air is None or e["t"] < first_air][-30:]   # last ~1 s on the pad
     if pre:
         res["start_xy"] = sum(e["e_xy"] for e in pre) / len(pre)
         res["start_dx"] = sum(e["e_x"] for e in pre) / len(pre)
@@ -104,6 +111,19 @@ def analyse(folder):
             n = len(ds); md = sum(ds) / n; me = sum(exy) / n
             sxx = sum((v - md) ** 2 for v in ds)
             res["growth_cm_per_m"] = 100.0 * sum((ds[i] - md) * (exy[i] - me) for i in range(n)) / sxx if sxx else float("nan")
+        if air[-1]["d_m"] > 3.0:     # similarity fit VIO = s R mocap + t (2-D), closed form
+            vx = [r_[0] for r_ in _vio]; vy = [r_[1] for r_ in _vio]
+            mx_ = [r_[2] for r_ in _vio]; my_ = [r_[3] for r_ in _vio]
+            n = len(vx); cvx, cvy, cmx, cmy = sum(vx) / n, sum(vy) / n, sum(mx_) / n, sum(my_) / n
+            a = sum((mx_[i] - cmx) * (vx[i] - cvx) + (my_[i] - cmy) * (vy[i] - cvy) for i in range(n))
+            b = sum((mx_[i] - cmx) * (vy[i] - cvy) - (my_[i] - cmy) * (vx[i] - cvx) for i in range(n))
+            ss = sum((mx_[i] - cmx) ** 2 + (my_[i] - cmy) ** 2 for i in range(n))
+            if ss > 0:
+                sc, th = math.hypot(a, b) / ss, math.atan2(b, a)
+                c_, s_ = math.cos(th), math.sin(th)
+                res2 = [((vx[i] - cvx) - sc * (c_ * (mx_[i] - cmx) - s_ * (my_[i] - cmy))) ** 2 +
+                        ((vy[i] - cvy) - sc * (s_ * (mx_[i] - cmx) + c_ * (my_[i] - cmy))) ** 2 for i in range(n)]
+                res.update({"scale": sc, "rot_deg": math.degrees(th), "fit_rms": math.sqrt(sum(res2) / n)})
         sig = [e for e in air if e["sigma_xy_m"]]
         if sig:
             res["sigma_med"] = pct([e["sigma_xy_m"] for e in sig], 0.5)
@@ -125,6 +145,8 @@ def show(r):
     if "start_xy" in r:
         print(f"  start    {r['start_xy'] * 100:5.1f} cm (dx {r['start_dx'] * 100:+.1f}, dy {r['start_dy'] * 100:+.1f}), "
               f"heading {r['start_yaw']:+.2f} deg   (placement + survey)")
+    else:
+        print("  start    no valid mocap pose on the pad before takeoff (not tracked / mis-solved)")
     if "mean" not in r:
         print("  no airborne rows with a referee pose")
         return
@@ -133,7 +155,12 @@ def show(r):
           + (f", growth {r['growth_cm_per_m']:+.2f} cm/m" if "growth_cm_per_m" in r else ""))
     print(f"           heading p95 {r['yaw_p95']:.2f} deg, height p95 {r['z_p95'] * 100:.1f} cm")
     flag = "" if r["ref_share"] >= 0.90 else "   <-- below 90 %: excluded by the dataset rule"
-    print(f"  referee  {r['ref_share'] * 100:.0f} % of airborne rows have a mocap pose{flag}")
+    print(f"  referee  {r['ref_share'] * 100:.0f} % of airborne rows have a mocap pose{flag}"
+          + (f"; {r['missolve']} rows dropped as Motive mis-solves (|dyaw| > {MISSOLVE_DEG:.0f} deg)"
+             if r.get("missolve") else ""))
+    if "scale" in r:
+        print(f"  scale    VIO = {r['scale']:.4f} x true distance ({(r['scale'] - 1) * 100:+.1f} %), "
+              f"rotation {r['rot_deg']:+.2f} deg; after removing them rms {r['fit_rms'] * 100:.1f} cm")
     if "sigma_med" in r:
         print(f"  sigma    ZED 1-sigma {r['sigma_med'] * 100:.1f} cm (median); e_xy beyond 2.45 sigma on "
               f"{r['k95_miss'] * 100:.0f} % of rows (a calibrated 95 % bound would be ~5 %)")

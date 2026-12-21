@@ -39,6 +39,10 @@ VENDOR_DIR = os.path.join(STACK_ROOT, "vendor")
 # None = SDK default mode. If you change it, RE-MAP: the map must be recorded
 # and loaded with the same tracking mode.
 TRACKING_MODE = None  # e.g. "GEN_1", "GEN_3"
+# ZED self-calibration at camera open (SDK default ON) re-estimates the stereo extrinsics each session.
+# Dec 21: A's VIO scale came out -7.4 % vs mocap (Dec 10 map: -2 %) and its depth reads short -> testing OFF.
+# Per run: ZED_SELF_CALIB=0 ./fly.sh ...   Fix ONE value for both drones before the campaign.
+ZED_SELF_CALIB = os.environ.get("ZED_SELF_CALIB", "1") != "0"
 
 # Spatial-memory status names that count as "relocalized into the saved map".
 # reloc_check.py prints the raw names your SDK reports - confirm in Step 2 and

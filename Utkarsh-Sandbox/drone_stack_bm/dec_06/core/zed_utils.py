@@ -56,9 +56,16 @@ def open_camera():
     init.coordinate_units = sl.UNIT.METER
     init.coordinate_system = sl.COORDINATE_SYSTEM.RIGHT_HANDED_Z_UP_X_FWD
     init.depth_mode = sl.DEPTH_MODE.NEURAL_LIGHT
+    init.camera_disable_self_calib = not cfg.ZED_SELF_CALIB
     err = zed.open(init)
     if err != sl.ERROR_CODE.SUCCESS:
         raise RuntimeError(f"Failed to open ZED 2i: {err}")
+    try:
+        cal = zed.get_camera_information().camera_configuration.calibration_parameters
+        print(f"ZED self-calibration {'ON' if cfg.ZED_SELF_CALIB else 'OFF (factory calibration)'}: "
+              f"baseline {cal.get_camera_baseline() * 1000:.2f} mm, fx {cal.left_cam.fx:.1f} px")
+    except Exception:
+        print(f"ZED self-calibration {'ON' if cfg.ZED_SELF_CALIB else 'OFF (factory calibration)'}")
     return zed
 
 
