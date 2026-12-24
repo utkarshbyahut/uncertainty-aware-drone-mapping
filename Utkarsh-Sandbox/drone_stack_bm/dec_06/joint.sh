@@ -11,8 +11,12 @@ DIR=${HERE#$HOME/}
 B=${DRONE_B:-jetson@droneb.local}
 S=joint
 tmux kill-session -t $S 2>/dev/null
-tmux new-session -d -s $S -n fly "cd ~/$DIR && ./fly.sh $*; exec bash"
-tmux split-window -h -t $S:fly "ssh -t $B 'cd ~/$DIR && ./fly.sh $*; exec bash'"
+# Pass per-run speed settings to BOTH panes (an env var typed here never reaches B over ssh).
+ENVV=""
+for v in DRONE_LOITER_V DRONE_V_MAX; do [ -n "${!v}" ] && ENVV="$ENVV $v=${!v}"; done
+echo "joint: forwarding to A and B:${ENVV:- (none, defaults)}"
+tmux new-session -d -s $S -n fly "cd ~/$DIR && env $ENVV ./fly.sh $*; exec bash"
+tmux split-window -h -t $S:fly "ssh -t $B 'cd ~/$DIR && env $ENVV ./fly.sh $*; exec bash'"
 tmux set-window-option -t $S:fly synchronize-panes on
 tmux set-option -t $S status-right "type-to-both: #{?synchronize-panes,ON,OFF} $DIR "
 tmux bind-key S set-window-option synchronize-panes
