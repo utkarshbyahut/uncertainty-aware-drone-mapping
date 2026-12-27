@@ -6,3 +6,4 @@ PAD = "pad_b"
 NET_MARGIN_M = 1.3   # pad B sits ~1.8 m from the north net; guard adds 0.35 -> 1.75 m
 HALF = "B"
 MOCAP_RB_ID = 8      # Motive rigid body "droneB", Streaming ID 8
+OTHER_RB_ID = 7  # the other drone, for the tight-margin proximity monitor only

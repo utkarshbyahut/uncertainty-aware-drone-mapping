@@ -227,6 +227,8 @@ def scan_at(pos, pole):
     """Quarter-turn look-around ending facing the pole: turn away to (pole bearing
     - SCAN_DEG), then sweep slowly back to face the pole."""
     b = bearing_to(pole, pos)
+    if not cfg.STATION_TURNS:       # just settle, facing the pole (see STATION_TURNS)
+        return [Hold(pos, b, cfg.SETTLE_S)]
     away = wrap_deg(b - cfg.SCAN_DEG)
     return [Hold(pos, b, cfg.SETTLE_S),
             Turn(pos, b, away, cfg.SCAN_TURN_DPS, direction=-1),
@@ -251,6 +253,28 @@ def entry_point(env, home, step=0.05):
             return p
         s += step
     return None
+
+
+def meet_point(env, half, gap=None, side=None, r=None):
+    """Tight-margin meet point for this drone: on the circle of the inner stations, gap/2 inside
+    its own half, on the MEET_SIDE end of the half line. Both drones' meet points are gap apart."""
+    gap = cfg.MEET_GAP_M if gap is None else gap
+    side = cfg.MEET_SIDE if side is None else side
+    r = cfg.INNER_STATION_R_M if r is None else r
+    if gap <= 0:
+        raise ValueError("tour 'half-meet' needs a gap: DRONE_MEET_GAP_M=<metres>")
+    if side not in (1, -1):
+        raise ValueError(f"DRONE_MEET_SIDE must be 1 or -1, not {side}")
+    h = gap / 2
+    if h < half.soft:
+        raise ValueError(f"gap {gap:.2f} m is below 2 x HALF_SOFT_M ({2 * half.soft:.2f} m)")
+    if h >= r:
+        raise ValueError(f"gap {gap:.2f} m is too large for the station circle (r {r:.2f} m)")
+    nx, ny = half.n
+    mx, my = -ny, nx
+    R = math.sqrt(r * r - h * h)
+    px, py = env.pole
+    return (px + half.sgn * h * nx + side * R * mx, py + half.sgn * h * ny + side * R * my)
 
 
 def plan(fence, tour, rounds, alt, reverse=False, ground_z=None):
@@ -324,7 +348,7 @@ def plan(fence, tour, rounds, alt, reverse=False, ground_z=None):
                     visit(outer[kk], f"outer {(j + 1) % 4 + 1}")
                 go(line(pos, inner[k]), f"r{rnd + 1} back in")
         go(polar_arc(pos, home, pole), "home")
-    elif tour in ("half", "half-end"):
+    elif tour in ("half", "half-end", "half-meet"):
         if half is None:
             raise ValueError(f"tour '{tour}' needs HALF = 'A' or 'B' in drones/<hostname>.py")
         own = [k for k in range(4) if half.depth(*inner[k]) >= half.soft and half.depth(*outer[k]) >= half.soft]
@@ -344,7 +368,7 @@ def plan(fence, tour, rounds, alt, reverse=False, ground_z=None):
                 go(line(pos, inner[k2]), f"r{rnd + 1} in to inner 2")
                 visit(inner[k2], "inner 2")
             go(polar_arc(pos, home, pole), "home")
-        for rnd in range(rounds if tour == "half" else 0):
+        for rnd in range(rounds if tour in ("half", "half-meet") else 0):
             go(polar_arc(pos, inner[k1], pole), f"r{rnd + 1} to inner 1")
             visit(inner[k1], "inner 1")
             go(line(pos, outer[k1]), f"r{rnd + 1} out to outer 1")
@@ -353,7 +377,16 @@ def plan(fence, tour, rounds, alt, reverse=False, ground_z=None):
             visit(outer[k2], "outer 2")
             go(line(pos, inner[k2]), f"r{rnd + 1} in to inner 2")
             visit(inner[k2], "inner 2")
-        if tour == "half":
+        if tour == "half-meet":
+            meet = meet_point(env, half)
+            if not env.inside(*meet):
+                raise ValueError(f"meet point ({meet[0]:+.2f},{meet[1]:+.2f}) is outside the envelope")
+            go(polar_arc(pos, meet, pole), "to meet")
+            # No look-around here: turning moves the drone (Dec 22 stops: median 0.24 m on A, 0.13 m on B),
+            # and this is where the two drones are close. The stations keep theirs, as in the cert flights.
+            steps.append(("scan", Hold((*meet, z), bearing_to(pole, meet), cfg.SETTLE_S + cfg.MEET_HOLD_S), "meet hold"))
+            used.append(meet)
+        if tour in ("half", "half-meet"):
             go(polar_arc(pos, home, pole), "home")
     elif tour == "outer":
         k = order[0]
@@ -453,11 +486,11 @@ def selftest():
     ok = True
     dt = 1 / 30
     half = Half.from_config(fence)
-    for tour in ("station", "inner", "outer", "all", "half"):
+    for tour in ("station", "inner", "outer", "all", "half") + (("half-meet",) if cfg.MEET_GAP_M > 0 else ()):
         try:
             steps, used, env = plan(fence, tour, 1, alt)
         except ValueError as e:
-            if tour == "half" and half:      # the one tour that must work on a drone with a half
+            if tour in ("half", "half-meet") and half:      # the one tour that must work on a drone with a half
                 print(f"tour {tour:<8}: FAIL ({e})")
                 ok = False
                 continue

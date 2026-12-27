@@ -103,8 +103,29 @@ INNER_STATION_R_M = 4.25  # inner stations: this far from the pole center, on th
 OUTER_STATION_INSET_M = 0.5  # outer stations: pulled this far in from the envelope corners
 LOITER_V = float(os.environ.get("DRONE_LOITER_V", "0.25"))  # m/s  cruise between stations; env DRONE_LOITER_V per run
 LOITER_A = 0.2            # m/s^2 peak acceleration
+
+# ---------------- Tight-margin demo (block 5: tour 'half-meet', Dec 25) ----------------
+# After the normal half tour, each drone flies to a "meet" point on its own side of the half
+# line, MEET_GAP_M/2 from the line, and holds there: the two planned positions are MEET_GAP_M
+# apart (centre to centre). The drones never talk to each other and never fly on mocap.
+# Mocap is a safety referee only: PROX_TRIP_M > 0 lands this drone if mocap says the other
+# drone's centre is closer than that. While this drone is within PROX_NEAR_M of the line it also
+# lands if mocap loses either drone for PROX_BLIND_S (mocap often drops out on the pads at take-off,
+# where the drones are ~10 m apart, so blindness far from the line is ignored).
+# Per run (both drones, via joint.sh): DRONE_MEET_GAP_M=3.1 DRONE_PROX_TRIP_M=1.5
+MEET_GAP_M = float(os.environ.get("DRONE_MEET_GAP_M", "0"))     # 0 = tour 'half-meet' refuses to plan
+MEET_SIDE = int(os.environ.get("DRONE_MEET_SIDE", "1"))          # +1 / -1: which end of the half line (same on both)
+MEET_HOLD_S = float(os.environ.get("DRONE_MEET_HOLD_S", "15"))   # hold at the meet point, facing the pole, no turn
+PROX_TRIP_M = float(os.environ.get("DRONE_PROX_TRIP_M", "0"))    # 0 = proximity monitor off
+PROX_BLIND_S = 1.0                                               # no valid mocap of either drone this long -> land
+PROX_NEAR_M = 2.5                                                # blindness counts within this of the half line
+OTHER_RB_ID = None                                               # the other drone's rigid body (drones/<host>.py)
 BRAKE_STRETCH = 1.6       # braking phase is this many times longer than speeding up (early, gentle)
 ALAT_MAX = 0.15           # m/s^2 max sideways accel in curves (slows down in tight arcs)
+# Look-around at each station. The lens is kept on the setpoint, so a turn swings the whole body around
+# the camera (x, y and tilt move as well as yaw) and tracking error rises. DRONE_TURNS=0 skips the turns.
+# Default on: the Dec 22-25 flights were flown with them.
+STATION_TURNS = os.environ.get("DRONE_TURNS", "1") != "0"
 SCAN_DEG = 90.0           # quarter-turn look-around at each station, ending facing the pole
 SCAN_TURN_DPS = 30.0      # turn to the scan start
 SCAN_SWEEP_DPS = 15.0     # the slow sweep itself

@@ -14,6 +14,8 @@
      ./run fly_test loiter --tour half     own half only (HALF in drones/<hostname>.py):
                                                     own 2 inner + 2 outer stations, never past the pole line
      ./run fly_test loiter --tour half-end only the last two of those (outer 2, inner 2), then home
+     ./run fly_test loiter --tour half-meet  'half', then hold at the tight-margin meet point, then home
+                                          (needs DRONE_MEET_GAP_M; see studio_config "Tight-margin demo")
 
 Options: --alt 1.0   --hold 15   --rounds 1   --no-px4 (ground modes only)
 Ctrl-C once = land, twice = kill motors. Any watchdog fault or failed gate = hold, then land.
@@ -837,6 +839,7 @@ def fly(args):
             steps, stations, env = loiter.plan(d.fence, args.tour, args.rounds, args.alt, reverse=getattr(args, "reverse", False))
             loiter.describe(d.fence)
             t = sum(s[1].duration for s in steps)
+            print(f"Station turns: {'ON' if cfg.STATION_TURNS else 'OFF'}")
             print(f"Plan: tour '{args.tour}', {len(stations)} station visits, ~{t / 60:.1f} min + gates")
         if args.cmd == "follow" and d.half:
             raise RuntimeError(f"follow patrols the ring round the pole - not allowed with HALF {d.half.side}")
@@ -937,7 +940,7 @@ def main():
     ap.add_argument("--model", default=getattr(cfg, "TARGET_MODEL", None),
                     help="point: detector model (.engine/.pt). Default: TARGET_MODEL in studio_config.py")
     ap.add_argument("--det-rate", type=float, default=8.0, help="point: detections per second")
-    ap.add_argument("--tour", choices=["station", "inner", "outer", "all", "half", "half-end"], default="station")
+    ap.add_argument("--tour", choices=["station", "inner", "outer", "all", "half", "half-end", "half-meet"], default="station")
     ap.add_argument("--alt", type=float, default=cfg.TAKEOFF_ALT_M)
     ap.add_argument("--hold", type=float, default=15.0)
     ap.add_argument("--rounds", type=int, default=1)

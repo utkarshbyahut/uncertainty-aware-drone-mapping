@@ -411,6 +411,8 @@ class StudioDrone:
         self.clamped_count = 0
         self.guard_ticks = 0
         self.breach_since = None
+        self.prox_min = None          # closest mocap centre distance to the other drone while flying
+        self._prox_seen = {}          # rigid body -> (t_rx of last valid frame, (x, y, z))
         self.running = False
         self._thread = None
         self._last_mode_check = 0.0
@@ -660,6 +662,10 @@ class StudioDrone:
                     self._set_fault(f"BREACH for {cfg.BREACH_HOLD_S:.0f} s: {'; '.join(reasons)}")
             else:
                 self.breach_since = None
+            if self.flying and getattr(cfg, "PROX_TRIP_M", 0) > 0:
+                pr = self._proximity(now)
+                if pr:
+                    self._set_fault(pr)
 
             # ---- setpoint ----
             ps = perf.now()
@@ -765,6 +771,33 @@ class StudioDrone:
         cz = sum(p[3] for p in pts) / len(pts)
         spread = max(math.dist((cx, cy, cz), p[1:]) for p in pts)
         return spread <= cfg.GATE_STEADY_M, f"spread {spread * 100:.1f} cm over {len(pts)} poses"
+
+    def _proximity(self, now):
+        """Tight-margin safety referee (mocap only, never used to fly). Reason string to land, else None."""
+        if self.mc is None:
+            return "PROXIMITY MONITOR: no mocap"
+        ids = (cfg.MOCAP_RB_ID, cfg.OTHER_RB_ID)
+        if None in ids:
+            return "PROXIMITY MONITOR: MOCAP_RB_ID / OTHER_RB_ID not set"
+        for rb in ids:
+            v = self.mc.latest(rb)
+            if v is not None and v["valid"]:
+                self._prox_seen[rb] = (v["t_rx"], (v["x"], v["y"], v["z"]))
+        # no pose or no half -> treat as near (fail safe)
+        near = (self.half is None or self.pose is None
+                or self.half.depth(self.pose[0], self.pose[1]) < cfg.PROX_NEAR_M)
+        for rb in ids:
+            seen = self._prox_seen.get(rb)
+            if seen is None or now - seen[0] > cfg.PROX_BLIND_S:
+                if not near:
+                    return None
+                who = "this drone" if rb == cfg.MOCAP_RB_ID else "the other drone"
+                return f"PROXIMITY MONITOR BLIND: no valid mocap of {who} for {cfg.PROX_BLIND_S:.1f} s"
+        d = math.dist(self._prox_seen[ids[0]][1], self._prox_seen[ids[1]][1])
+        self.prox_min = d if self.prox_min is None else min(self.prox_min, d)
+        if d < cfg.PROX_TRIP_M:
+            return f"PROXIMITY {d:.2f} m to the other drone (mocap, trip {cfg.PROX_TRIP_M:.2f} m)"
+        return None
 
     def _set_fault(self, reason, pos=None, yaw=None):
         if self.fault is None:
@@ -987,6 +1020,9 @@ class StudioDrone:
         self.flying = False
 
     def close(self):
+        if self.prox_min is not None:
+            print(f"  proximity monitor: closest approach to the other drone {self.prox_min:.2f} m "
+                  f"(mocap centres, trip {cfg.PROX_TRIP_M:.2f} m)")
         if self.use_px4:
             try:
                 self.offboard.stop()
